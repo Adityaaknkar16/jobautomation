@@ -145,4 +145,10 @@ export const env = {
     process.env.GOOGLE_REDIRECT_URI || 'http://localhost:5000/api/v1/gmail/callback',
   openrouterApiKey: process.env.OPENROUTER_API_KEY || '',
   geminiApiKey: process.env.GEMINI_API_KEY || '',
+
+  inboundEmailDomain: process.env.INBOUND_EMAIL_DOMAIN || 'inbox.jobpilot.local',
+  inboundWebhookSecret: requireOrDevEphemeral('INBOUND_WEBHOOK_SECRET', 32),
+  telegramBotToken: process.env.TELEGRAM_BOT_TOKEN || '',
+  telegramWebhookSecret: requireOrDevEphemeral('TELEGRAM_WEBHOOK_SECRET', 32),
+  cronSecret: requireOrDevEphemeral('CRON_SECRET', 32),
 };

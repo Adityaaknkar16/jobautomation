@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { NavLink, Outlet } from 'react-router-dom';
 import {
+  Bell,
   Briefcase,
   Coins,
   FileText,
@@ -10,6 +11,7 @@ import {
   Mail,
   Menu,
   Moon,
+  Radar,
   Shield,
   Sliders,
   Sparkles,
@@ -22,7 +24,9 @@ import { useTheme } from '../context/ThemeContext.jsx';
 
 const NAV_ITEMS = [
   { to: '/', label: 'Dashboard', icon: LayoutDashboard, end: true },
+  { to: '/discover', label: 'Job Discovery', icon: Radar },
   { to: '/tracker', label: 'Job Tracker', icon: Kanban },
+  { to: '/alerts', label: 'Alerts & Inbox', icon: Bell },
   { to: '/resume', label: 'Resumes & ATS', icon: FileText },
   { to: '/tailor', label: 'Resume Tailor', icon: Sparkles },
   { to: '/outreach', label: 'Emails & Snippets', icon: Mail },

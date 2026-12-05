@@ -1,0 +1,100 @@
+import express from 'express';
+import mongoose from 'mongoose';
+import { z } from 'zod';
+import { Source, SOURCE_PLATFORMS } from '../../models/Source.js';
+import { DiscoveredJob } from '../../models/DiscoveredJob.js';
+import { requireAuth } from '../../middleware/auth.js';
+import { validate } from '../../middleware/validate.js';
+import { ApiError } from '../../utils/apiError.js';
+import { asyncHandler, sendSuccess } from '../../utils/apiResponse.js';
+import { buildJobBoardSearchLinks } from '../../services/jobDiscovery.js';
+
+const router = express.Router();
+router.use(requireAuth);
+
+const sourceBodySchema = z.object({
+  name: z.string().trim().min(1, 'Source name is required').max(120),
+  platform: z.enum(SOURCE_PLATFORMS),
+  companyIdentifier: z.string().trim().max(120).optional().default(''),
+  keywords: z.array(z.string().trim().min(1).max(80)).max(30).optional().default([]),
+  locations: z.array(z.string().trim().min(1).max(80)).max(20).optional().default([]),
+  schedule: z.enum(['manual', 'hourly', 'every_6h', 'daily']).optional().default('daily'),
+  enabled: z.boolean().optional().default(true),
+});
+
+const sourcePatchSchema = sourceBodySchema.partial();
+
+const idParamSchema = z.object({
+  id: z.string().refine((v) => mongoose.isValidObjectId(v), { message: 'Invalid source ID' }),
+});
+
+router.get(
+  '/search-links',
+  asyncHandler(async (req, res) => {
+    const role = String(req.query.role || '').trim();
+    const city = String(req.query.city || '').trim();
+    return sendSuccess(res, {
+      links: buildJobBoardSearchLinks({ role, city }),
+    });
+  })
+);
+
+router.get(
+  '/',
+  asyncHandler(async (req, res) => {
+    const sources = await Source.find({ userId: req.user.id })
+      .sort({ updatedAt: -1 })
+      .lean();
+    return sendSuccess(res, { sources });
+  })
+);
+
+router.post(
+  '/',
+  validate({ body: sourceBodySchema }),
+  asyncHandler(async (req, res) => {
+    const needsSlug = ['greenhouse', 'lever', 'ashby', 'workable'].includes(req.body.platform);
+    if (needsSlug && !req.body.companyIdentifier) {
+      throw ApiError.badRequest(
+        `Company board identifier / slug is required for ${req.body.platform}.`
+      );
+    }
+
+    const source = await Source.create({
+      userId: req.user.id,
+      ...req.body,
+    });
+    return sendSuccess(res, { source }, 201);
+  })
+);
+
+router.patch(
+  '/:id',
+  validate({ params: idParamSchema, body: sourcePatchSchema }),
+  asyncHandler(async (req, res) => {
+    const updated = await Source.findOneAndUpdate(
+      { _id: req.params.id, userId: req.user.id },
+      { $set: req.body },
+      { new: true, runValidators: true }
+    ).lean();
+    if (!updated) throw ApiError.notFound('Source not found.');
+    return sendSuccess(res, { source: updated });
+  })
+);
+
+router.delete(
+  '/:id',
+  validate({ params: idParamSchema }),
+  asyncHandler(async (req, res) => {
+    const deleted = await Source.findOneAndDelete({
+      _id: req.params.id,
+      userId: req.user.id,
+    }).lean();
+    if (!deleted) throw ApiError.notFound('Source not found.');
+
+    await DiscoveredJob.deleteMany({ userId: req.user.id, sourceId: deleted._id, status: 'new' });
+    return sendSuccess(res, { deletedId: req.params.id });
+  })
+);
+
+export default router;

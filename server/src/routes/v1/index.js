@@ -11,6 +11,12 @@ import aiRoutes from './ai.routes.js';
 import exportRoutes from './export.routes.js';
 import draftsRoutes from './drafts.routes.js';
 import snippetsRoutes from './snippets.routes.js';
+import sourcesRoutes from './sources.routes.js';
+import discoverRoutes from './discover.routes.js';
+import alertsRoutes from './alerts.routes.js';
+import inboundEmailRoutes from './inboundEmail.routes.js';
+import telegramRoutes from './telegram.routes.js';
+import internalRoutes from './internal.routes.js';
 
 const router = express.Router();
 
@@ -39,5 +45,11 @@ router.use('/ai', aiRoutes);
 router.use('/export', exportRoutes);
 router.use('/drafts', draftsRoutes);
 router.use('/snippets', snippetsRoutes);
+router.use('/sources', sourcesRoutes);
+router.use('/discover', discoverRoutes);
+router.use('/alerts', alertsRoutes);
+router.use('/inbound-email', inboundEmailRoutes);
+router.use('/telegram', telegramRoutes);
+router.use('/internal', internalRoutes);
 
 export default router;

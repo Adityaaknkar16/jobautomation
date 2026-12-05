@@ -1,11 +1,14 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Download, Sparkles, Wand2 } from 'lucide-react';
 import { api } from '../lib/api.js';
 
 export function TailorPage() {
   const queryClient = useQueryClient();
-  const [selectedJobId, setSelectedJobId] = useState('');
+  const [searchParams] = useSearchParams();
+  const preselectedJobId = searchParams.get('jobId') || '';
+  const [selectedJobId, setSelectedJobId] = useState(preselectedJobId);
   const [baseResumeId, setBaseResumeId] = useState('');
   const [company, setCompany] = useState('');
   const [jobTitle, setJobTitle] = useState('');
@@ -29,6 +32,17 @@ export function TailorPage() {
 
   const jobs = jobsData?.jobs || [];
   const baseChoices = (resumesData?.resumes || []).filter((r) => r.isMaster || r.isBaseVersion);
+
+  useEffect(() => {
+    if (!preselectedJobId || jobs.length === 0 || company || jdText) return;
+    const match = jobs.find((j) => j._id === preselectedJobId);
+    if (match) {
+      setSelectedJobId(match._id);
+      setCompany(match.company || '');
+      setJobTitle(match.title || '');
+      setJdText(match.jdText || '');
+    }
+  }, [preselectedJobId, jobs, company, jdText]);
 
   const suggestMutation = useMutation({
     mutationFn: () =>

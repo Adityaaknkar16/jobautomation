@@ -22,6 +22,12 @@ import { EmailDraft } from '../../models/EmailDraft.js';
 import { CoverLetterSnippet } from '../../models/CoverLetterSnippet.js';
 import { AnswerHistory } from '../../models/AnswerHistory.js';
 import { DealbreakerConfig } from '../../models/DealbreakerConfig.js';
+import { Source } from '../../models/Source.js';
+import { DiscoveredJob } from '../../models/DiscoveredJob.js';
+import { AlertSettings } from '../../models/AlertSettings.js';
+import { ForwardingInboxConfig } from '../../models/ForwardingInboxConfig.js';
+import { InboundEmailEvent } from '../../models/InboundEmailEvent.js';
+import { TelegramLinkToken } from '../../models/TelegramLinkToken.js';
 import { clearSessionCookies, requireAuth } from '../../middleware/auth.js';
 import { validate } from '../../middleware/validate.js';
 import { ApiError } from '../../utils/apiError.js';
@@ -36,7 +42,9 @@ import {
 import {
   decryptAnswerHistoryDoc,
   decryptApplicationDoc,
+  decryptDiscoveredJobDoc,
   decryptDraftDoc,
+  decryptInboundEmailDoc,
   decryptJobDoc,
   decryptProfileDoc,
   decryptResumeDoc,
@@ -259,6 +267,32 @@ router.post(
       await ak.save();
     }
 
+    const discoveredJobs = await DiscoveredJob.find({ userId: req.user.id });
+    for (const dj of discoveredJobs) {
+      for (const f of ['linkEncrypted', 'locationEncrypted', 'descriptionEncrypted']) {
+        if (dj[f]) dj[f] = rotateFieldCiphertext(dj[f], oldDek, newDek);
+      }
+      await dj.save();
+    }
+
+    const fwdConfig = await ForwardingInboxConfig.findOne({ userId: req.user.id });
+    if (fwdConfig?.addressLocalEncrypted) {
+      fwdConfig.addressLocalEncrypted = rotateFieldCiphertext(
+        fwdConfig.addressLocalEncrypted,
+        oldDek,
+        newDek
+      );
+      await fwdConfig.save();
+    }
+
+    const inboundEmails = await InboundEmailEvent.find({ userId: req.user.id });
+    for (const ie of inboundEmails) {
+      for (const f of ['fromAddressEncrypted', 'subjectEncrypted', 'bodyEncrypted']) {
+        if (ie[f]) ie[f] = rotateFieldCiphertext(ie[f], oldDek, newDek);
+      }
+      await ie.save();
+    }
+
     await recordAuditLog({
       userId: req.user.id,
       action: 'DATA_KEY_ROTATED',
@@ -289,6 +323,9 @@ router.get(
       draftDocs,
       snippetDocs,
       dealbreakers,
+      sourceDocs,
+      discoveredDocs,
+      inboundDocs,
     ] = await Promise.all([
       Profile.findOne({ userId: req.user.id }).lean(),
       Resume.find({ userId: req.user.id }).lean(),
@@ -300,6 +337,9 @@ router.get(
       EmailDraft.find({ userId: req.user.id }).lean(),
       CoverLetterSnippet.find({ userId: req.user.id }).lean(),
       DealbreakerConfig.findOne({ userId: req.user.id }).lean(),
+      Source.find({ userId: req.user.id }).lean(),
+      DiscoveredJob.find({ userId: req.user.id }).lean(),
+      InboundEmailEvent.find({ userId: req.user.id }).lean(),
     ]);
 
     const exportPayload = {
@@ -320,6 +360,9 @@ router.get(
       snapshots: snapshotDocs.map((d) => decryptSnapshotDoc(d, req.userDek)),
       drafts: draftDocs.map((d) => decryptDraftDoc(d, req.userDek)),
       snippets: snippetDocs.map((d) => decryptSnippetDoc(d, req.userDek)),
+      sources: sourceDocs,
+      discoveredJobs: discoveredDocs.map((d) => decryptDiscoveredJobDoc(d, req.userDek)),
+      inboundEmails: inboundDocs.map((d) => decryptInboundEmailDoc(d, req.userDek)),
     };
 
     await recordAuditLog({
@@ -436,6 +479,12 @@ router.delete(
       CoverLetterSnippet.deleteMany({ userId: req.user.id }),
       AnswerHistory.deleteMany({ userId: req.user.id }),
       DealbreakerConfig.deleteMany({ userId: req.user.id }),
+      Source.deleteMany({ userId: req.user.id }),
+      DiscoveredJob.deleteMany({ userId: req.user.id }),
+      AlertSettings.deleteMany({ userId: req.user.id }),
+      ForwardingInboxConfig.deleteMany({ userId: req.user.id }),
+      InboundEmailEvent.deleteMany({ userId: req.user.id }),
+      TelegramLinkToken.deleteMany({ userId: req.user.id }),
       User.deleteOne({ _id: req.user.id }),
     ]);
 

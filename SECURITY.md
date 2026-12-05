@@ -13,7 +13,9 @@ JobPilot assumes that any single layer—including a database dump or stolen ses
   - `Resume`: original filename, extracted text, structured parsed JSON, plus raw uploaded PDF/DOCX bytes stored outside public roots in `server/storage/encrypted-resumes/<uuid>.enc` and served only through authenticated, 60-second HMAC-signed URLs.
   - `Job` & `Application`: job link, location, JD text, notes, and timeline history notes.
   - `SavedAnswer`: keywords, aliases, and answers.
-  - Upcoming phases: AI provider keys, OAuth tokens, contacts, email drafts, and salary offers.
+  - Phase 2 models: `ApiKeySecret` (encrypted API keys), `Resume` tailored versions, `EmailDraft`, `CoverLetterSnippet`, `JobSnapshot`, and `AnswerHistory`.
+  - Phase 3 models: `DiscoveredJob` (link & description encrypted), `ForwardingInboxConfig` (address local token encrypted + token hashed), and `InboundEmailEvent` (sender, subject, sanitized plain-text body encrypted).
+  - Upcoming phases: OAuth tokens, contacts, and salary offers.
 
 ## 3. Authentication & Session Security
 - **Password Hashing:** `argon2id` (`memoryCost: 65536, timeCost: 3`) with a 10+ character complexity policy and breached-password checks (`server/src/utils/passwordPolicy.js`).
@@ -32,6 +34,9 @@ JobPilot assumes that any single layer—including a database dump or stolen ses
 - **NoSQL Injection Prevention:** `sanitizeNoSqlMiddleware` rejects `$` operators and dotted keys across `body`, `query`, and `params`; every route validates inputs via strict `zod` schemas.
 - **File Upload Hardening:** Only `.pdf` and `.docx` uploads allowed (5 MB max), verified by magic bytes (`%PDF-` and `PK\x03\x04`), stored under randomized UUID names, with an optional antivirus scanner hook.
 - **SSRF Protection (`server/src/utils/ssrf.js`):** Outbound fetches enforce HTTPS, host allow-lists, private/loopback/link-local IP blocking (including IPv4-mapped IPv6), DNS resolution verification against private ranges, disabled redirects, timeouts, and streaming size caps.
+- **Public Discovery & ToS Safety (`server/src/services/jobDiscovery.js`):** Only documented public ATS JSON boards (`boards-api.greenhouse.io`, `api.lever.co`, `api.ashbyhq.com`, `apply.workable.com`) and open feeds (`remoteok.com`, `remotive.com`, `weworkremotely.com`, `hn.algolia.com`) are queried, enforcing cached `robots.txt` rules, polite delays, retries, and no scraping of LinkedIn/Naukri/Indeed/Wellfound/X.
+- **Forwarding Inbox & Inbound Email Security (`server/src/services/forwardingInbox.js`):** Avoids broad Gmail OAuth tokens; protects `POST /api/v1/inbound-email/webhook` with HMAC-SHA256 signature verification over raw body + 5-minute timestamp replay window (`X-JobPilot-Timestamp` / `X-JobPilot-Signature`), enforces per-user sender allow-lists (`SENDER_NOT_ALLOWED`), strips `<script>`, `<style>`, `<iframe>`, and `<img>` tracking pixels before encrypted storage, deduplicates by `messageId`, supports instant address rotation, and never modifies tracked job statuses without explicit user confirmation.
+- **Telegram Capture & Cron Isolation (`server/src/services/telegramService.js`, `server/src/routes/v1/internal.routes.js`):** `POST /api/v1/telegram/webhook` enforces constant-time `X-Telegram-Bot-Api-Secret-Token` validation, uses short-lived hashed `/link` codes, and silently ignores any unlinked Telegram `chatId`. External scheduled discovery and daily digests run only via `/api/v1/internal/cron/*` guarded by constant-time `X-Cron-Secret`.
 - **Logging & Redaction:** `pino` redacts auth headers, cookies, passwords, keys, resume text, JD text, notes, and PII.
 - **Tenant Isolation:** Every database query is explicitly scoped by `userId`.
 

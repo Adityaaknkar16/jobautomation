@@ -1,0 +1,273 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { analyzeJobQualityFlags } from '../src/services/jobQualityFlags.js';
+import {
+  buildJobBoardSearchLinks,
+  filterDedupeAndScoreJobs,
+  isPathAllowedByRobots,
+  parseAshbyJobs,
+  parseGreenhouseJobs,
+  parseHnHiringComments,
+  parseLeverJobs,
+  parseRemoteOkJobs,
+  parseRemotiveJobs,
+  parseWeWorkRemotelyRss,
+  parseWorkableJobs,
+} from '../src/services/jobDiscovery.js';
+
+describe('Phase 3 job quality flags & public discovery service', () => {
+  it('flags stale postings (>60d), reposts, missing salary, vague descriptions, and unrealistic tech years with reasons', () => {
+    const now = new Date('2026-12-01T00:00:00Z');
+    const staleDate = new Date('2026-08-01T00:00:00Z'); // ~122 days old
+
+    const flags = analyzeJobQualityFlags({
+      description: 'Need 12+ years of FastAPI experience. Quick apply.',
+      postedDate: staleDate,
+      salaryRangeText: '',
+      repostCount: 3,
+      now,
+    });
+
+    const codes = flags.map((f) => f.code);
+    assert.ok(codes.includes('stale_posting'));
+    assert.ok(codes.includes('repeated_repost'));
+    assert.ok(codes.includes('missing_salary'));
+    assert.ok(codes.includes('vague_description'));
+    assert.ok(codes.includes('unrealistic_requirements'));
+    for (const f of flags) {
+      assert.ok(typeof f.reason === 'string' && f.reason.length > 10);
+    }
+
+    const cleanJd =
+      'We are hiring a Senior Backend Engineer to design distributed Node.js and PostgreSQL services, maintain high-throughput REST APIs, lead code reviews, write comprehensive automated tests, and collaborate across product and infrastructure teams with clear ownership and mentoring responsibilities.';
+
+    const cleanFlags = analyzeJobQualityFlags({
+      description: cleanJd,
+      postedDate: new Date('2026-11-25T00:00:00Z'),
+      salaryRangeText: '$150,000 - $180,000',
+      repostCount: 1,
+      now,
+    });
+    assert.equal(cleanFlags.length, 0);
+  });
+
+  it('normalizes all 8 public ATS boards & developer feeds cleanly and strips HTML tags', () => {
+    const gh = parseGreenhouseJobs(
+      {
+        meta: { name: 'Acme Corp' },
+        jobs: [
+          {
+            title: 'Backend Engineer',
+            absolute_url: 'https://boards.greenhouse.io/acme/jobs/1',
+            location: { name: 'Remote' },
+            content: '<p>Build <strong>APIs</strong><script>alert(1)</script></p>',
+            updated_at: '2026-11-20T00:00:00Z',
+          },
+        ],
+      },
+      'acme'
+    );
+    assert.equal(gh[0].platform, 'greenhouse');
+    assert.equal(gh[0].company, 'Acme Corp');
+    assert.equal(gh[0].description, 'Build APIs');
+
+    const lv = parseLeverJobs(
+      [
+        {
+          text: 'Platform Engineer',
+          hostedUrl: 'https://jobs.lever.co/acme/2',
+          categories: { location: 'Bengaluru' },
+          descriptionPlain: 'Maintain Kubernetes clusters',
+          createdAt: 1795000000000,
+          salaryRange: { min: 100000, max: 140000, currency: 'USD' },
+        },
+      ],
+      'acme'
+    );
+    assert.equal(lv[0].platform, 'lever');
+    assert.match(lv[0].salaryRangeText, /100000-140000 USD/);
+
+    const ashby = parseAshbyJobs(
+      {
+        jobs: [
+          {
+            title: 'Product Engineer',
+            organizationName: 'Linear',
+            jobUrl: 'https://jobs.ashbyhq.com/linear/3',
+            isRemote: true,
+            descriptionPlain: 'TypeScript and GraphQL',
+            publishedAt: '2026-11-15T00:00:00Z',
+          },
+        ],
+      },
+      'linear'
+    );
+    assert.equal(ashby[0].platform, 'ashby');
+    assert.equal(ashby[0].location, 'Remote');
+
+    const workable = parseWorkableJobs(
+      {
+        name: 'BetaCo',
+        jobs: [
+          {
+            title: 'Data Engineer',
+            url: 'https://apply.workable.com/betaco/j/4',
+            city: 'Austin',
+            country: 'USA',
+            description: 'Python ETL pipelines',
+          },
+        ],
+      },
+      'betaco'
+    );
+    assert.equal(workable[0].platform, 'workable');
+    assert.equal(workable[0].location, 'Austin, USA');
+
+    const remoteOk = parseRemoteOkJobs([
+      { legal: 'notice' },
+      {
+        id: '99',
+        position: 'Full Stack Developer',
+        company: 'RemoteShop',
+        slug: 'fullstack-99',
+        description: '<div>React &amp; Node</div>',
+        salary_min: 90000,
+        salary_max: 120000,
+      },
+    ]);
+    assert.equal(remoteOk.length, 1);
+    assert.equal(remoteOk[0].description, 'React & Node');
+
+    const remotive = parseRemotiveJobs({
+      jobs: [
+        {
+          company_name: 'CloudInc',
+          title: 'SRE',
+          url: 'https://remotive.com/remote-jobs/5',
+          candidate_required_location: 'Anywhere',
+          description: '<p>Reliability engineering</p>',
+        },
+      ],
+    });
+    assert.equal(remotive[0].platform, 'remotive');
+
+    const wwr = parseWeWorkRemotelyRss(`
+      <rss><channel>
+        <item>
+          <title><![CDATA[Widgets Co: Senior React Developer]]></title>
+          <link>https://weworkremotely.com/remote-jobs/widgets-react</link>
+          <description><![CDATA[<p>Build UI widgets</p>]]></description>
+          <pubDate>Tue, 24 Nov 2026 10:00:00 GMT</pubDate>
+        </item>
+      </channel></rss>
+    `);
+    assert.equal(wwr.length, 1);
+    assert.equal(wwr[0].company, 'Widgets Co');
+    assert.equal(wwr[0].title, 'Senior React Developer');
+
+    const hn = parseHnHiringComments({
+      children: [
+        {
+          id: 424242,
+          text: 'NovaAI | Senior Node Engineer | Remote<p>Apply at https://nova.example.com/jobs/node</p>',
+          created_at: '2026-11-02T12:00:00Z',
+        },
+      ],
+    });
+    assert.equal(hn.length, 1);
+    assert.equal(hn[0].location, 'Remote');
+    assert.equal(hn[0].link, 'https://nova.example.com/jobs/node');
+  });
+
+  it('evaluates robots.txt Allow and Disallow rules properly', () => {
+    const robots = `
+User-agent: *
+Disallow: /v1/
+Allow: /v1/boards/
+
+User-agent: OtherBot
+Disallow: /
+`;
+    assert.equal(isPathAllowedByRobots(robots, '/v1/boards/acme/jobs'), true);
+    assert.equal(isPathAllowedByRobots(robots, '/v1/internal/secret'), false);
+
+    const strictForJobPilot = `
+User-agent: JobPilot
+Disallow: /private/
+`;
+    assert.equal(isPathAllowedByRobots(strictForJobPilot, '/private/feed'), false);
+    assert.equal(isPathAllowedByRobots(strictForJobPilot, '/public/feed'), true);
+  });
+
+  it('dedupes canonical URLs, filters keywords/locations, detects reposts, and sorts by matchScore', () => {
+    const sharedJd =
+      'We need a Backend Node.js and Express developer experienced with MongoDB, TypeScript, REST APIs, automated testing, and Redis queues to ship reliable web services for our engineering team.';
+
+    const results = filterDedupeAndScoreJobs({
+      rawJobs: [
+        {
+          platform: 'greenhouse',
+          company: 'Acme',
+          title: 'Senior Node Backend Engineer',
+          link: 'https://boards.greenhouse.io/acme/jobs/101?utm_source=feed',
+          location: 'Remote',
+          description: sharedJd,
+          postedDate: new Date('2026-11-28T00:00:00Z'),
+          salaryRangeText: '$140k - $170k',
+        },
+        {
+          // Same canonical URL -> must dedupe
+          platform: 'greenhouse',
+          company: 'Acme',
+          title: 'Senior Node Backend Engineer',
+          link: 'https://boards.greenhouse.io/acme/jobs/101?gh_src=xyz',
+          location: 'Remote',
+          description: sharedJd,
+          postedDate: new Date('2026-11-28T00:00:00Z'),
+          salaryRangeText: '$140k - $170k',
+        },
+        {
+          // Same JD posted under distinct URL -> bumps repostCount to 3 (raw count of matching fingerprints)
+          platform: 'lever',
+          company: 'Acme',
+          title: 'Node Developer',
+          link: 'https://jobs.lever.co/acme/202',
+          location: 'Remote',
+          description: sharedJd,
+          postedDate: new Date('2026-11-29T00:00:00Z'),
+          salaryRangeText: '$140k - $170k',
+        },
+        {
+          // Excluded by location filter
+          platform: 'lever',
+          company: 'OtherCo',
+          title: 'Node Developer',
+          link: 'https://jobs.lever.co/other/303',
+          location: 'Berlin Onsite Only',
+          description: sharedJd,
+        },
+      ],
+      keywords: ['node'],
+      locations: ['remote'],
+      masterResumeText: 'Senior Backend Engineer with Node.js, Express, MongoDB, TypeScript, Redis',
+      profile: { skills: ['Node.js', 'MongoDB', 'TypeScript'] },
+      now: new Date('2026-12-01T00:00:00Z'),
+    });
+
+    assert.equal(results.length, 2);
+    assert.ok(results[0].matchScore >= results[1].matchScore);
+    assert.ok(results[0].qualityFlags.some((f) => f.code === 'repeated_repost'));
+    assert.ok(['Apply', 'Borderline', 'Skip'].includes(results[0].verdict));
+  });
+
+  it('generates safe search links without scraping for LinkedIn, Naukri, Indeed, Wellfound, and X', () => {
+    const links = buildJobBoardSearchLinks({ role: 'Backend Engineer', city: 'Bengaluru' });
+    assert.equal(links.length, 5);
+    const platforms = links.map((l) => l.platform);
+    assert.deepEqual(platforms, ['LinkedIn', 'Naukri', 'Indeed', 'Wellfound', 'X / Twitter']);
+    for (const item of links) {
+      assert.ok(item.url.startsWith('https://'));
+      assert.match(item.url, /Backend%20Engineer/);
+    }
+  });
+});

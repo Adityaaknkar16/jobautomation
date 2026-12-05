@@ -62,7 +62,16 @@ export function createApp() {
   );
 
   app.use(requestLoggerMiddleware);
-  app.use(express.json({ limit: '2mb' }));
+  app.use(
+    express.json({
+      limit: '2mb',
+      verify: (req, _res, buf) => {
+        if (req.originalUrl?.startsWith('/api/v1/inbound-email/webhook')) {
+          req.rawBody = buf.toString('utf8');
+        }
+      },
+    })
+  );
   app.use(express.urlencoded({ extended: true, limit: '2mb' }));
   app.use(cookieParser());
   app.use(sanitizeNoSqlMiddleware);

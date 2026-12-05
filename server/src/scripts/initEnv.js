@@ -59,6 +59,12 @@ MAIL_FROM=JobPilot <no-reply@jobpilot.local>
 OPENROUTER_API_KEY=
 GEMINI_API_KEY=
 
+INBOUND_EMAIL_DOMAIN=inbox.jobpilot.local
+INBOUND_WEBHOOK_SECRET=${randomHex(32)}
+TELEGRAM_BOT_TOKEN=
+TELEGRAM_WEBHOOK_SECRET=${randomHex(32)}
+CRON_SECRET=${randomHex(32)}
+
 SEED_DEMO_EMAIL=demo@jobpilot.dev
 SEED_DEMO_PASSWORD=
 

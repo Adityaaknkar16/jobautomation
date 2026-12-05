@@ -295,3 +295,66 @@ export function decryptAnswerHistoryDoc(doc, dek) {
     answeredAt: doc.answeredAt,
   };
 }
+
+export function encryptDiscoveredJobFields({ link, location, description }, dek) {
+  return {
+    linkEncrypted: encryptField(link || '', dek),
+    locationEncrypted: encryptField(location || '', dek),
+    descriptionEncrypted: encryptField(description || '', dek),
+  };
+}
+
+export function decryptDiscoveredJobDoc(doc, dek) {
+  if (!doc) return null;
+  return {
+    _id: doc._id,
+    userId: doc.userId,
+    sourceId: doc.sourceId,
+    platform: doc.platform,
+    company: doc.company,
+    title: doc.title,
+    canonicalUrlHash: doc.canonicalUrlHash,
+    jdFingerprint: doc.jdFingerprint || '',
+    link: decryptField(doc.linkEncrypted, dek),
+    location: decryptField(doc.locationEncrypted, dek),
+    description: decryptField(doc.descriptionEncrypted, dek),
+    salaryRangeText: doc.salaryRangeText || '',
+    postedDate: doc.postedDate || null,
+    matchScore: doc.matchScore ?? 0,
+    verdict: doc.verdict || 'Maybe',
+    verdictReasons: Array.isArray(doc.verdictReasons) ? doc.verdictReasons : [],
+    qualityFlags: Array.isArray(doc.qualityFlags) ? doc.qualityFlags : [],
+    repostCount: doc.repostCount || 1,
+    status: doc.status,
+    savedJobId: doc.savedJobId || null,
+    discoveredAt: doc.discoveredAt,
+    createdAt: doc.createdAt,
+  };
+}
+
+export function encryptInboundEmailFields({ fromAddress, subject, body }, dek) {
+  return {
+    fromAddressEncrypted: encryptField(fromAddress || '', dek),
+    subjectEncrypted: encryptField(subject || '', dek),
+    bodyEncrypted: encryptField(body || '', dek),
+  };
+}
+
+export function decryptInboundEmailDoc(doc, dek) {
+  if (!doc) return null;
+  return {
+    _id: doc._id,
+    userId: doc.userId,
+    messageId: doc.messageId,
+    fromAddress: decryptField(doc.fromAddressEncrypted, dek),
+    subject: decryptField(doc.subjectEncrypted, dek),
+    body: decryptField(doc.bodyEncrypted, dek),
+    matchedJobId: doc.matchedJobId || null,
+    matchedCompany: doc.matchedCompany || '',
+    suggestedStatus: doc.suggestedStatus || null,
+    matchConfidence: doc.matchConfidence || 0,
+    reviewState: doc.reviewState,
+    receivedAt: doc.receivedAt,
+    createdAt: doc.createdAt,
+  };
+}
