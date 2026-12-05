@@ -17,6 +17,11 @@ import { OAuthToken } from '../../models/OAuthToken.js';
 import { ApiKeySecret } from '../../models/ApiKeySecret.js';
 import { AISpendingConfig } from '../../models/AISpendingConfig.js';
 import { AIUsageLog } from '../../models/AIUsageLog.js';
+import { JobSnapshot } from '../../models/JobSnapshot.js';
+import { EmailDraft } from '../../models/EmailDraft.js';
+import { CoverLetterSnippet } from '../../models/CoverLetterSnippet.js';
+import { AnswerHistory } from '../../models/AnswerHistory.js';
+import { DealbreakerConfig } from '../../models/DealbreakerConfig.js';
 import { clearSessionCookies, requireAuth } from '../../middleware/auth.js';
 import { validate } from '../../middleware/validate.js';
 import { ApiError } from '../../utils/apiError.js';
@@ -29,11 +34,15 @@ import {
   rotateFieldCiphertext,
 } from '../../utils/encryption.js';
 import {
+  decryptAnswerHistoryDoc,
   decryptApplicationDoc,
+  decryptDraftDoc,
   decryptJobDoc,
   decryptProfileDoc,
   decryptResumeDoc,
   decryptSavedAnswerDoc,
+  decryptSnapshotDoc,
+  decryptSnippetDoc,
 } from '../../services/fieldCrypto.js';
 import {
   deleteEncryptedResumeFile,
@@ -206,6 +215,50 @@ router.post(
       await app.save();
     }
 
+    const snapshots = await JobSnapshot.find({ userId: req.user.id });
+    for (const snap of snapshots) {
+      if (snap.urlEncrypted) snap.urlEncrypted = rotateFieldCiphertext(snap.urlEncrypted, oldDek, newDek);
+      if (snap.jdTextEncrypted) {
+        snap.jdTextEncrypted = rotateFieldCiphertext(snap.jdTextEncrypted, oldDek, newDek);
+      }
+      await snap.save();
+    }
+
+    const drafts = await EmailDraft.find({ userId: req.user.id });
+    for (const draft of drafts) {
+      for (const f of ['recipientNameEncrypted', 'recipientEmailEncrypted', 'subjectEncrypted', 'bodyEncrypted']) {
+        if (draft[f]) draft[f] = rotateFieldCiphertext(draft[f], oldDek, newDek);
+      }
+      await draft.save();
+    }
+
+    const snippets = await CoverLetterSnippet.find({ userId: req.user.id });
+    for (const snip of snippets) {
+      if (snip.contentEncrypted) {
+        snip.contentEncrypted = rotateFieldCiphertext(snip.contentEncrypted, oldDek, newDek);
+      }
+      await snip.save();
+    }
+
+    const answerHistory = await AnswerHistory.find({ userId: req.user.id });
+    for (const ah of answerHistory) {
+      if (ah.questionEncrypted) {
+        ah.questionEncrypted = rotateFieldCiphertext(ah.questionEncrypted, oldDek, newDek);
+      }
+      if (ah.answerEncrypted) {
+        ah.answerEncrypted = rotateFieldCiphertext(ah.answerEncrypted, oldDek, newDek);
+      }
+      await ah.save();
+    }
+
+    const apiKeys = await ApiKeySecret.find({ userId: req.user.id });
+    for (const ak of apiKeys) {
+      if (ak.apiKeyEncrypted) {
+        ak.apiKeyEncrypted = rotateFieldCiphertext(ak.apiKeyEncrypted, oldDek, newDek);
+      }
+      await ak.save();
+    }
+
     await recordAuditLog({
       userId: req.user.id,
       action: 'DATA_KEY_ROTATED',
@@ -225,12 +278,28 @@ router.get(
   asyncHandler(async (req, res) => {
     const format = req.query.format === 'xlsx' ? 'xlsx' : 'json';
 
-    const [profileDoc, resumeDocs, answerDocs, jobDocs, appDocs] = await Promise.all([
+    const [
+      profileDoc,
+      resumeDocs,
+      answerDocs,
+      answerHistoryDocs,
+      jobDocs,
+      appDocs,
+      snapshotDocs,
+      draftDocs,
+      snippetDocs,
+      dealbreakers,
+    ] = await Promise.all([
       Profile.findOne({ userId: req.user.id }).lean(),
       Resume.find({ userId: req.user.id }).lean(),
       SavedAnswer.find({ userId: req.user.id }).lean(),
+      AnswerHistory.find({ userId: req.user.id }).lean(),
       Job.find({ userId: req.user.id }).lean(),
       Application.find({ userId: req.user.id }).lean(),
+      JobSnapshot.find({ userId: req.user.id }).lean(),
+      EmailDraft.find({ userId: req.user.id }).lean(),
+      CoverLetterSnippet.find({ userId: req.user.id }).lean(),
+      DealbreakerConfig.findOne({ userId: req.user.id }).lean(),
     ]);
 
     const exportPayload = {
@@ -242,10 +311,15 @@ router.get(
         privacyMode: req.user.privacyMode,
       },
       profile: decryptProfileDoc(profileDoc, req.userDek),
+      dealbreakers,
       resumes: resumeDocs.map((d) => decryptResumeDoc(d, req.userDek)),
       savedAnswers: answerDocs.map((d) => decryptSavedAnswerDoc(d, req.userDek)),
+      answerHistory: answerHistoryDocs.map((d) => decryptAnswerHistoryDoc(d, req.userDek)),
       jobs: jobDocs.map((d) => decryptJobDoc(d, req.userDek)),
       applications: appDocs.map((d) => decryptApplicationDoc(d, req.userDek)),
+      snapshots: snapshotDocs.map((d) => decryptSnapshotDoc(d, req.userDek)),
+      drafts: draftDocs.map((d) => decryptDraftDoc(d, req.userDek)),
+      snippets: snippetDocs.map((d) => decryptSnippetDoc(d, req.userDek)),
     };
 
     await recordAuditLog({
@@ -357,6 +431,11 @@ router.delete(
       ApiKeySecret.deleteMany({ userId: req.user.id }),
       AISpendingConfig.deleteMany({ userId: req.user.id }),
       AIUsageLog.deleteMany({ userId: req.user.id }),
+      JobSnapshot.deleteMany({ userId: req.user.id }),
+      EmailDraft.deleteMany({ userId: req.user.id }),
+      CoverLetterSnippet.deleteMany({ userId: req.user.id }),
+      AnswerHistory.deleteMany({ userId: req.user.id }),
+      DealbreakerConfig.deleteMany({ userId: req.user.id }),
       User.deleteOne({ _id: req.user.id }),
     ]);
 

@@ -136,4 +136,35 @@ export const api = {
       method: 'DELETE',
       ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
     }),
+  download: async (path, body, filename) => {
+    const csrf = await ensureCsrfToken();
+    const res = await fetch(`${API_BASE}${path}`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(csrf ? { 'X-CSRF-Token': csrf } : {}),
+      },
+      body: JSON.stringify(body ?? {}),
+    });
+
+    if (!res.ok) {
+      const json = await res.json().catch(() => null);
+      throw new ApiClientError(
+        res.status,
+        json?.error?.code || 'DOWNLOAD_FAILED',
+        json?.error?.message || `Download failed (${res.status})`
+      );
+    }
+
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  },
 };

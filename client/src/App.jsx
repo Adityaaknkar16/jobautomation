@@ -9,6 +9,9 @@ import { ResumePage } from './pages/ResumePage.jsx';
 import { ProfilePage } from './pages/ProfilePage.jsx';
 import { SecurityPage } from './pages/SecurityPage.jsx';
 import { SpendingPage } from './pages/SpendingPage.jsx';
+import { TailorPage } from './pages/TailorPage.jsx';
+import { OutreachPage } from './pages/OutreachPage.jsx';
+import { SettingsPage } from './pages/SettingsPage.jsx';
 
 function AppRoutes() {
   const { user, isLoading } = useAuth();
@@ -45,7 +48,10 @@ function AppRoutes() {
         <Route path="/" element={<DashboardPage />} />
         <Route path="/tracker" element={<TrackerPage />} />
         <Route path="/resume" element={<ResumePage />} />
+        <Route path="/tailor" element={<TailorPage />} />
+        <Route path="/outreach" element={<OutreachPage />} />
         <Route path="/profile" element={<ProfilePage />} />
+        <Route path="/settings" element={<SettingsPage />} />
         <Route path="/spending" element={<SpendingPage />} />
         <Route path="/security" element={<SecurityPage />} />
         <Route path="*" element={<Navigate to="/" replace />} />

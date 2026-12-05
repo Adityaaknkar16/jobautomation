@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Check, Pencil, Plus, Save, Trash2, X } from 'lucide-react';
+import { AlertTriangle, Check, Pencil, Plus, Save, Search, Trash2, X } from 'lucide-react';
 import { api } from '../lib/api.js';
 
 const EMPTY_PROFILE = {
@@ -44,6 +44,8 @@ export function ProfilePage() {
   const [qaForm, setQaForm] = useState(EMPTY_QA);
   const [editingQaId, setEditingQaId] = useState(null);
   const [qaMsg, setQaMsg] = useState({ type: '', text: '' });
+  const [historySearch, setHistorySearch] = useState('');
+  const [historyForm, setHistoryForm] = useState({ question: '', answer: '', company: '' });
 
   const { data: profileData, isLoading: loadingProfile } = useQuery({
     queryKey: ['profile'],
@@ -53,6 +55,14 @@ export function ProfilePage() {
   const { data: answersData, isLoading: loadingAnswers } = useQuery({
     queryKey: ['profile', 'answers'],
     queryFn: () => api.get('/profile/answers'),
+  });
+
+  const { data: historyData } = useQuery({
+    queryKey: ['profile', 'answer-history', historySearch],
+    queryFn: () =>
+      api.get(
+        `/profile/answer-history${historySearch.trim() ? `?q=${encodeURIComponent(historySearch.trim())}` : ''}`
+      ),
   });
 
   useEffect(() => {
@@ -100,6 +110,24 @@ export function ProfilePage() {
   const deleteQaMutation = useMutation({
     mutationFn: (id) => api.delete(`/profile/answers/${id}`),
     onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['profile', 'answers'] });
+      queryClient.invalidateQueries({ queryKey: ['profile', 'answer-history'] });
+    },
+  });
+
+  const addHistoryMutation = useMutation({
+    mutationFn: (payload) => api.post('/profile/answer-history', payload),
+    onSuccess: () => {
+      setHistoryForm({ question: '', answer: '', company: '' });
+      queryClient.invalidateQueries({ queryKey: ['profile', 'answer-history'] });
+      queryClient.invalidateQueries({ queryKey: ['profile', 'answers'] });
+    },
+  });
+
+  const deleteHistoryMutation = useMutation({
+    mutationFn: (id) => api.delete(`/profile/answer-history/${id}`),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['profile', 'answer-history'] });
       queryClient.invalidateQueries({ queryKey: ['profile', 'answers'] });
     },
   });
@@ -174,6 +202,8 @@ export function ProfilePage() {
   }
 
   const answers = answersData?.answers || [];
+  const conflicts = historyData?.conflicts || answersData?.conflicts || [];
+  const answerHistory = historyData?.history || [];
 
   return (
     <div className="space-y-8">
@@ -517,6 +547,21 @@ export function ProfilePage() {
           </div>
         )}
 
+        {conflicts.length > 0 && (
+          <div className="space-y-1.5 rounded-xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-200">
+            <p className="flex items-center gap-1.5 font-semibold">
+              <AlertTriangle className="h-4 w-4" />
+              <span>Conflicting Answers Detected</span>
+            </p>
+            {conflicts.map((c) => (
+              <p key={c.conceptKey}>
+                <strong>{c.label}:</strong>{' '}
+                {c.values.map((v) => `"${v.value}"`).join(' vs ')}
+              </p>
+            ))}
+          </div>
+        )}
+
         <form onSubmit={handleQaSubmit} className="grid gap-4 rounded-xl bg-slate-50 p-4 dark:bg-slate-800/40">
           <div className="grid gap-4 sm:grid-cols-3">
             <Field label="Primary Keyword / Question Phrase *">
@@ -633,6 +678,99 @@ export function ProfilePage() {
                     <Trash2 className="h-3.5 w-3.5" />
                   </button>
                 </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
+      {/* Answer History Log & Search */}
+      <section className="card space-y-5 p-6">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-4 dark:border-slate-800">
+          <div>
+            <h2 className="text-base font-semibold text-slate-900 dark:text-white">
+              Confirmed Answer History
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Search past answers you submitted on applications and stay consistent across roles.
+            </p>
+          </div>
+          <div className="relative">
+            <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+            <input
+              type="text"
+              value={historySearch}
+              onChange={(e) => setHistorySearch(e.target.value)}
+              placeholder="Search past questions or answers..."
+              className="input-field w-64 pl-9 text-xs"
+            />
+          </div>
+        </div>
+
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            addHistoryMutation.mutate(historyForm);
+          }}
+          className="grid gap-3 rounded-xl bg-slate-50 p-4 sm:grid-cols-4 dark:bg-slate-800/40"
+        >
+          <input
+            type="text"
+            required
+            value={historyForm.question}
+            onChange={(e) => setHistoryForm({ ...historyForm, question: e.target.value })}
+            placeholder="Question asked"
+            className="input-field text-xs"
+          />
+          <input
+            type="text"
+            required
+            value={historyForm.answer}
+            onChange={(e) => setHistoryForm({ ...historyForm, answer: e.target.value })}
+            placeholder="Answer you gave"
+            className="input-field text-xs sm:col-span-2"
+          />
+          <div className="flex gap-2">
+            <input
+              type="text"
+              value={historyForm.company}
+              onChange={(e) => setHistoryForm({ ...historyForm, company: e.target.value })}
+              placeholder="Company"
+              className="input-field text-xs"
+            />
+            <button type="submit" className="btn-secondary shrink-0 text-xs">
+              Log
+            </button>
+          </div>
+        </form>
+
+        {answerHistory.length === 0 ? (
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            No confirmed answer history recorded yet.
+          </p>
+        ) : (
+          <div className="divide-y divide-slate-200 dark:divide-slate-800">
+            {answerHistory.map((item) => (
+              <div key={item._id} className="flex items-start justify-between gap-3 py-3 text-xs">
+                <div>
+                  <p className="font-semibold text-slate-800 dark:text-slate-200">
+                    {item.question}
+                    {item.company && (
+                      <span className="ml-2 text-slate-500">· {item.company}</span>
+                    )}
+                  </p>
+                  <p className="mt-0.5 text-slate-600 dark:text-slate-300">{item.answer}</p>
+                  <p className="mt-0.5 text-[11px] text-slate-400">
+                    {new Date(item.answeredAt).toLocaleString()} ({item.source})
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => deleteHistoryMutation.mutate(item._id)}
+                  className="btn-secondary px-2 py-1 text-xs text-rose-600 dark:text-rose-400"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
               </div>
             ))}
           </div>

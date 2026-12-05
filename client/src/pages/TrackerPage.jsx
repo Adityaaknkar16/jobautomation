@@ -31,6 +31,8 @@ const EMPTY_JOB_FORM = {
   location: '',
   status: 'Saved',
   followUpDate: '',
+  postedDate: '',
+  salaryRangeText: '',
   matchScore: '',
   linkedResumeVersionId: '',
   emailStyleUsed: '',
@@ -49,6 +51,9 @@ export function TrackerPage() {
   const [selectedJobId, setSelectedJobId] = useState(null);
   const [form, setForm] = useState(EMPTY_JOB_FORM);
   const [formError, setFormError] = useState('');
+  const [duplicateMatches, setDuplicateMatches] = useState([]);
+  const [drawerTab, setDrawerTab] = useState('details'); // details | verdict | snapshots
+  const [reSnapshotJd, setReSnapshotJd] = useState('');
   const [timelineNote, setTimelineNote] = useState('');
 
   const { data: jobsData, isLoading } = useQuery({
@@ -59,6 +64,18 @@ export function TrackerPage() {
   const { data: resumesData } = useQuery({
     queryKey: ['resumes'],
     queryFn: () => api.get('/resumes'),
+  });
+
+  const { data: verdictData, isFetching: loadingVerdict } = useQuery({
+    queryKey: ['jobs', selectedJobId, 'verdict'],
+    queryFn: () => api.get(`/jobs/${selectedJobId}/verdict`),
+    enabled: Boolean(modalOpen && selectedJobId && drawerTab === 'verdict'),
+  });
+
+  const { data: snapshotsData, isFetching: loadingSnapshots } = useQuery({
+    queryKey: ['jobs', selectedJobId, 'snapshots'],
+    queryFn: () => api.get(`/jobs/${selectedJobId}/snapshots`),
+    enabled: Boolean(modalOpen && selectedJobId && drawerTab === 'snapshots'),
   });
 
   const jobs = jobsData?.jobs || [];
@@ -103,10 +120,18 @@ export function TrackerPage() {
   const createMutation = useMutation({
     mutationFn: (payload) => api.post('/jobs', payload),
     onSuccess: () => {
+      setDuplicateMatches([]);
       invalidateAll();
       closeModal();
     },
-    onError: (err) => setFormError(err.message || 'Failed to add job.'),
+    onError: (err) => {
+      if (err.code === 'DUPLICATE_JOB_WARNING' && err.details?.matches) {
+        setDuplicateMatches(err.details.matches);
+        setFormError(err.message);
+      } else {
+        setFormError(err.message || 'Failed to add job.');
+      }
+    },
   });
 
   const updateMutation = useMutation({
@@ -141,6 +166,15 @@ export function TrackerPage() {
     },
   });
 
+  const reSnapshotMutation = useMutation({
+    mutationFn: ({ jobId, jdText }) =>
+      api.post(`/jobs/${jobId}/snapshots`, { jdText: jdText || undefined }),
+    onSuccess: () => {
+      setReSnapshotJd('');
+      queryClient.invalidateQueries({ queryKey: ['jobs', selectedJobId, 'snapshots'] });
+    },
+  });
+
   function syncFormWithJob(job) {
     setForm({
       company: job.company || '',
@@ -150,6 +184,8 @@ export function TrackerPage() {
       location: job.location || '',
       status: job.status || 'Saved',
       followUpDate: job.followUpDate ? String(job.followUpDate).slice(0, 10) : '',
+      postedDate: job.postedDate ? String(job.postedDate).slice(0, 10) : '',
+      salaryRangeText: job.salaryRangeText || '',
       matchScore: job.matchScore ?? '',
       linkedResumeVersionId:
         typeof job.linkedResumeVersionId === 'object' && job.linkedResumeVersionId !== null
@@ -163,6 +199,8 @@ export function TrackerPage() {
 
   function openCreateModal(defaultStatus = 'Saved') {
     setSelectedJobId(null);
+    setDrawerTab('details');
+    setDuplicateMatches([]);
     setForm({ ...EMPTY_JOB_FORM, status: defaultStatus });
     setFormError('');
     setTimelineNote('');
@@ -171,6 +209,8 @@ export function TrackerPage() {
 
   function openEditModal(job) {
     setSelectedJobId(job._id);
+    setDrawerTab('details');
+    setDuplicateMatches([]);
     syncFormWithJob(job);
     setFormError('');
     setTimelineNote('');
@@ -180,17 +220,20 @@ export function TrackerPage() {
   function closeModal() {
     setModalOpen(false);
     setSelectedJobId(null);
+    setDuplicateMatches([]);
     setFormError('');
   }
 
-  const handleSaveJob = (e) => {
-    e.preventDefault();
+  const handleSaveJob = (e, overrideDuplicate = false) => {
+    if (e) e.preventDefault();
     setFormError('');
     const payload = {
       ...form,
       followUpDate: form.followUpDate || null,
+      postedDate: form.postedDate || null,
       matchScore: form.matchScore === '' ? null : Number(form.matchScore),
       linkedResumeVersionId: form.linkedResumeVersionId || null,
+      ...(overrideDuplicate ? { overrideDuplicate: true } : {}),
     };
 
     if (selectedJobId) {
@@ -347,12 +390,193 @@ export function TrackerPage() {
             </div>
 
             {formError && (
-              <div className="mb-4 rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-sm text-rose-700 dark:border-rose-900/50 dark:bg-rose-950/40 dark:text-rose-300">
-                {formError}
+              <div className="mb-4 space-y-2 rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-sm text-rose-700 dark:border-rose-900/50 dark:bg-rose-950/40 dark:text-rose-300">
+                <p>{formError}</p>
+                {duplicateMatches.length > 0 && (
+                  <div className="space-y-2 pt-1 text-xs">
+                    {duplicateMatches.map((m) => (
+                      <div
+                        key={m.jobId}
+                        className="flex items-center justify-between rounded bg-white/80 p-2 text-slate-800 dark:bg-slate-900 dark:text-slate-200"
+                      >
+                        <div>
+                          <p className="font-semibold">
+                            {m.title} @ {m.company} ({m.status})
+                          </p>
+                          <p className="text-slate-500">
+                            {m.reasons.join(' · ')} · Added{' '}
+                            {new Date(m.createdAt).toLocaleDateString()}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const existing = jobs.find((j) => j._id === m.jobId);
+                            if (existing) openEditModal(existing);
+                          }}
+                          className="btn-secondary px-2 py-1 text-xs"
+                        >
+                          Open Existing
+                        </button>
+                      </div>
+                    ))}
+                    <button
+                      type="button"
+                      onClick={() => handleSaveJob(null, true)}
+                      className="btn-primary text-xs"
+                    >
+                      Add Anyway (Override Duplicate Warning)
+                    </button>
+                  </div>
+                )}
               </div>
             )}
 
-            <form onSubmit={handleSaveJob} className="space-y-4">
+            {selectedJobId && (
+              <div className="mb-4 flex gap-2 border-b border-slate-200 pb-2 dark:border-slate-800">
+                {[
+                  ['details', 'Details & Timeline'],
+                  ['verdict', 'Should I Apply?'],
+                  ['snapshots', 'Snapshots & Diff'],
+                ].map(([tabId, label]) => (
+                  <button
+                    key={tabId}
+                    type="button"
+                    onClick={() => setDrawerTab(tabId)}
+                    className={`rounded-lg px-3 py-1.5 text-xs font-medium transition ${
+                      drawerTab === tabId
+                        ? 'bg-brand-600 text-white'
+                        : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {selectedJobId && drawerTab === 'verdict' ? (
+              <div className="space-y-4">
+                {loadingVerdict ? (
+                  <p className="text-xs text-slate-500">Evaluating rules...</p>
+                ) : verdictData ? (
+                  <div className="space-y-4">
+                    <div className="flex items-center justify-between rounded-xl border border-slate-200 p-4 dark:border-slate-800">
+                      <div>
+                        <p className="text-xs text-slate-500">Deterministic Verdict</p>
+                        <p
+                          className={`text-2xl font-bold ${
+                            verdictData.verdict === 'Yes'
+                              ? 'text-emerald-600 dark:text-emerald-400'
+                              : verdictData.verdict === 'No'
+                                ? 'text-rose-600 dark:text-rose-400'
+                                : 'text-amber-600 dark:text-amber-400'
+                          }`}
+                        >
+                          {verdictData.verdict}
+                        </p>
+                      </div>
+                      <div className="text-right">
+                        <p className="text-xs text-slate-500">Fit Score</p>
+                        <p className="text-xl font-bold text-slate-900 dark:text-white">
+                          {verdictData.score}/100
+                        </p>
+                      </div>
+                    </div>
+                    <div className="space-y-2">
+                      <p className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                        Top 3 Reasons
+                      </p>
+                      <ul className="list-disc space-y-1.5 pl-5 text-xs text-slate-600 dark:text-slate-300">
+                        {(verdictData.topReasons || []).map((r, i) => (
+                          <li key={i}>{r}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  </div>
+                ) : null}
+              </div>
+            ) : selectedJobId && drawerTab === 'snapshots' ? (
+              <div className="space-y-4">
+                <div className="space-y-2 rounded-xl bg-slate-50 p-4 dark:bg-slate-800/40">
+                  <p className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                    Re-snapshot Posting (compare if live posting changed)
+                  </p>
+                  <textarea
+                    rows={4}
+                    value={reSnapshotJd}
+                    onChange={(e) => setReSnapshotJd(e.target.value)}
+                    placeholder="Paste updated JD text (leave blank to snapshot current JD)..."
+                    className="input-field font-mono text-xs"
+                  />
+                  <button
+                    type="button"
+                    onClick={() =>
+                      reSnapshotMutation.mutate({ jobId: selectedJobId, jdText: reSnapshotJd })
+                    }
+                    disabled={reSnapshotMutation.isPending}
+                    className="btn-primary text-xs"
+                  >
+                    Take New Snapshot
+                  </button>
+                </div>
+
+                {loadingSnapshots ? (
+                  <p className="text-xs text-slate-500">Loading snapshots...</p>
+                ) : (
+                  <>
+                    {snapshotsData?.latestDiff && (
+                      <div className="space-y-1.5 rounded-xl border border-slate-200 p-3 dark:border-slate-800">
+                        <p className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                          Diff vs Previous Snapshot (+{snapshotsData.latestDiff.addedCount} / -
+                          {snapshotsData.latestDiff.removedCount})
+                        </p>
+                        <div className="max-h-48 overflow-y-auto font-mono text-[11px]">
+                          {snapshotsData.latestDiff.lines.map((l, idx) => (
+                            <div
+                              key={idx}
+                              className={
+                                l.type === 'added'
+                                  ? 'bg-emerald-50 text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300'
+                                  : l.type === 'removed'
+                                    ? 'bg-rose-50 text-rose-800 dark:bg-rose-950/40 dark:text-rose-300'
+                                    : 'text-slate-500'
+                              }
+                            >
+                              {l.type === 'added' ? '+ ' : l.type === 'removed' ? '- ' : '  '}
+                              {l.line}
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="space-y-2">
+                      {(snapshotsData?.snapshots || []).map((s) => (
+                        <div
+                          key={s._id}
+                          className="rounded-lg border border-slate-200 p-3 text-xs dark:border-slate-800"
+                        >
+                          <div className="flex justify-between font-semibold">
+                            <span>
+                              {s.title} ({s.trigger})
+                            </span>
+                            <span className="text-slate-500">
+                              {new Date(s.retrievedAt).toLocaleString()}
+                            </span>
+                          </div>
+                          <p className="mt-1 line-clamp-3 font-mono text-[11px] text-slate-600 dark:text-slate-400">
+                            {s.jdText || '(Empty JD text)'}
+                          </p>
+                        </div>
+                      ))}
+                    </div>
+                  </>
+                )}
+              </div>
+            ) : (
+              <>
+            <form onSubmit={(e) => handleSaveJob(e, false)} className="space-y-4">
               <div className="grid gap-4 sm:grid-cols-2">
                 <ModalField label="Company *">
                   <input
@@ -430,6 +654,23 @@ export function TrackerPage() {
                     value={form.matchScore}
                     onChange={(e) => setForm({ ...form, matchScore: e.target.value })}
                     placeholder="Optional"
+                    className="input-field"
+                  />
+                </ModalField>
+                <ModalField label="Posted Date">
+                  <input
+                    type="date"
+                    value={form.postedDate}
+                    onChange={(e) => setForm({ ...form, postedDate: e.target.value })}
+                    className="input-field"
+                  />
+                </ModalField>
+                <ModalField label="Salary Range">
+                  <input
+                    type="text"
+                    value={form.salaryRangeText}
+                    onChange={(e) => setForm({ ...form, salaryRangeText: e.target.value })}
+                    placeholder="e.g. 25-32 LPA"
                     className="input-field"
                   />
                 </ModalField>
@@ -570,6 +811,8 @@ export function TrackerPage() {
                     ))}
                 </div>
               </div>
+            )}
+              </>
             )}
           </div>
         </div>

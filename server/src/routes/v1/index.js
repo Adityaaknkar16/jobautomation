@@ -7,6 +7,10 @@ import jobsRoutes from './jobs.routes.js';
 import applicationsRoutes from './applications.routes.js';
 import accountRoutes from './account.routes.js';
 import aiSpendingRoutes from './aiSpending.routes.js';
+import aiRoutes from './ai.routes.js';
+import exportRoutes from './export.routes.js';
+import draftsRoutes from './drafts.routes.js';
+import snippetsRoutes from './snippets.routes.js';
 
 const router = express.Router();
 
@@ -31,5 +35,9 @@ router.use('/jobs', jobsRoutes);
 router.use('/applications', applicationsRoutes);
 router.use('/account', accountRoutes);
 router.use('/ai/spending', aiSpendingRoutes);
+router.use('/ai', aiRoutes);
+router.use('/export', exportRoutes);
+router.use('/drafts', draftsRoutes);
+router.use('/snippets', snippetsRoutes);
 
 export default router;

@@ -4,6 +4,9 @@ import { z } from 'zod';
 import { Job, JOB_STATUSES } from '../../models/Job.js';
 import { Application } from '../../models/Application.js';
 import { Resume } from '../../models/Resume.js';
+import { Profile } from '../../models/Profile.js';
+import { DealbreakerConfig } from '../../models/DealbreakerConfig.js';
+import { JobSnapshot } from '../../models/JobSnapshot.js';
 import { requireAuth } from '../../middleware/auth.js';
 import { validate } from '../../middleware/validate.js';
 import { ApiError } from '../../utils/apiError.js';
@@ -12,9 +15,19 @@ import { computeDashboardMetrics } from '../../services/dashboardMetrics.js';
 import {
   decryptApplicationHistory,
   decryptJobDoc,
+  decryptProfileDoc,
+  decryptResumeDoc,
+  decryptSnapshotDoc,
   encryptHistoryNote,
   encryptJobFields,
 } from '../../services/fieldCrypto.js';
+import {
+  computeCanonicalUrlHash,
+  computeJdFingerprint,
+  findDuplicateJobs,
+} from '../../services/duplicateDetector.js';
+import { computeLineDiff, createPostingSnapshot } from '../../services/postingSnapshot.js';
+import { evaluateShouldIApply } from '../../services/applyVerdict.js';
 
 const router = express.Router();
 router.use(requireAuth);
@@ -56,9 +69,12 @@ const createJobSchema = z.object({
   status: statusEnum.optional().default('Saved'),
   notes: z.string().max(20000).optional().default(''),
   followUpDate: z.union([z.null(), z.literal(''), z.coerce.date()]).optional(),
+  postedDate: z.union([z.null(), z.literal(''), z.coerce.date()]).optional(),
+  salaryRangeText: z.string().trim().max(160).optional().default(''),
   matchScore: z.union([z.null(), z.coerce.number().min(0).max(100)]).optional(),
   linkedResumeVersionId: optionalObjectId,
   emailStyleUsed: z.string().trim().max(100).optional().default(''),
+  overrideDuplicate: z.boolean().optional().default(false),
 });
 
 const updateJobSchema = createJobSchema.partial().extend({
@@ -70,6 +86,30 @@ const moveJobSchema = z.object({
   status: statusEnum,
   order: z.coerce.number().int().min(0).optional(),
   note: z.string().trim().max(500).optional(),
+});
+
+const checkDuplicateSchema = z.object({
+  company: z.string().trim().optional().default(''),
+  title: z.string().trim().optional().default(''),
+  link: z.string().trim().optional().default(''),
+  jdText: z.string().optional().default(''),
+});
+
+const reSnapshotSchema = z.object({
+  jdText: z.string().max(100000).optional(),
+  title: z.string().trim().max(200).optional(),
+  link: optionalSafeUrl.optional(),
+  postedDate: z.union([z.null(), z.literal(''), z.coerce.date()]).optional(),
+});
+
+const verdictPreviewSchema = z.object({
+  company: z.string().trim().optional().default(''),
+  title: z.string().trim().optional().default(''),
+  location: z.string().trim().optional().default(''),
+  salaryRangeText: z.string().trim().optional().default(''),
+  jdText: z.string().optional().default(''),
+  postedDate: z.union([z.null(), z.literal(''), z.coerce.date()]).optional(),
+  matchScore: z.union([z.null(), z.coerce.number().min(0).max(100)]).optional(),
 });
 
 const listQuerySchema = z.object({
@@ -105,6 +145,47 @@ router.get(
 
     const metrics = computeDashboardMetrics({ jobs, applications: decryptedApps });
     return sendSuccess(res, metrics);
+  })
+);
+
+router.post(
+  '/check-duplicate',
+  validate({ body: checkDuplicateSchema }),
+  asyncHandler(async (req, res) => {
+    const existingDocs = await Job.find({ userId: req.user.id }).lean();
+    const existingJobs = existingDocs.map((d) => decryptJobDoc(d, req.userDek));
+    const matches = findDuplicateJobs({
+      existingJobs,
+      ...req.body,
+    });
+    return sendSuccess(res, {
+      duplicateDetected: matches.length > 0,
+      matches,
+    });
+  })
+);
+
+router.post(
+  '/verdict-preview',
+  validate({ body: verdictPreviewSchema }),
+  asyncHandler(async (req, res) => {
+    const [profileDoc, masterDoc, dealbreakers] = await Promise.all([
+      Profile.findOne({ userId: req.user.id }).lean(),
+      Resume.findOne({ userId: req.user.id, isMaster: true }).lean(),
+      DealbreakerConfig.findOne({ userId: req.user.id }).lean(),
+    ]);
+
+    const profile = decryptProfileDoc(profileDoc, req.userDek) || {};
+    const masterResume = decryptResumeDoc(masterDoc, req.userDek);
+
+    const verdict = evaluateShouldIApply({
+      job: req.body,
+      profile,
+      masterResumeText: masterResume?.rawText || '',
+      dealbreakers: dealbreakers || {},
+    });
+
+    return sendSuccess(res, verdict);
   })
 );
 
@@ -153,8 +234,31 @@ router.post(
   validate({ body: createJobSchema }),
   asyncHandler(async (req, res) => {
     const payload = { ...req.body };
+    const overrideDuplicate = Boolean(payload.overrideDuplicate);
+    delete payload.overrideDuplicate;
+
     if (payload.followUpDate === '') payload.followUpDate = null;
+    if (payload.postedDate === '') payload.postedDate = null;
     if (payload.linkedResumeVersionId === '') payload.linkedResumeVersionId = null;
+
+    if (!overrideDuplicate) {
+      const existingDocs = await Job.find({ userId: req.user.id }).lean();
+      const existingJobs = existingDocs.map((d) => decryptJobDoc(d, req.userDek));
+      const matches = findDuplicateJobs({
+        existingJobs,
+        company: payload.company,
+        title: payload.title,
+        link: payload.link,
+        jdText: payload.jdText,
+      });
+      if (matches.length > 0) {
+        throw ApiError.conflict(
+          'Possible duplicate job detected. Review the matching application or override to add anyway.',
+          { matches },
+          'DUPLICATE_JOB_WARNING'
+        );
+      }
+    }
 
     if (payload.linkedResumeVersionId) {
       payload.linkedResumeVersionId = await verifyOwnedResume(
@@ -181,6 +285,10 @@ router.post(
       source: payload.source,
       status: payload.status,
       followUpDate: payload.followUpDate || null,
+      postedDate: payload.postedDate || null,
+      salaryRangeText: payload.salaryRangeText || '',
+      canonicalUrlHash: computeCanonicalUrlHash(payload.link || ''),
+      jdFingerprint: computeJdFingerprint(payload.jdText || ''),
       matchScore: payload.matchScore ?? null,
       linkedResumeVersionId: payload.linkedResumeVersionId || null,
       emailStyleUsed: payload.emailStyleUsed || '',
@@ -202,6 +310,19 @@ router.post(
           changedAt: new Date(),
         },
       ],
+    });
+
+    // Automatically store encrypted posting snapshot on save/apply
+    await createPostingSnapshot({
+      userId: req.user.id,
+      jobId: job._id,
+      company: payload.company,
+      title: payload.title,
+      link: payload.link || '',
+      jdText: payload.jdText || '',
+      postedDate: payload.postedDate || null,
+      trigger: payload.status === 'Applied' ? 'applied' : 'saved',
+      dek: req.userDek,
     });
 
     const populated = await Job.findById(job._id)
@@ -235,6 +356,88 @@ router.get(
   })
 );
 
+router.get(
+  '/:id/verdict',
+  validate({ params: idParamSchema }),
+  asyncHandler(async (req, res) => {
+    const jobDoc = await Job.findOne({ _id: req.params.id, userId: req.user.id }).lean();
+    if (!jobDoc) throw ApiError.notFound('Job not found.');
+
+    const [profileDoc, masterDoc, dealbreakers] = await Promise.all([
+      Profile.findOne({ userId: req.user.id }).lean(),
+      Resume.findOne({ userId: req.user.id, isMaster: true }).lean(),
+      DealbreakerConfig.findOne({ userId: req.user.id }).lean(),
+    ]);
+
+    const job = decryptJobDoc(jobDoc, req.userDek);
+    const profile = decryptProfileDoc(profileDoc, req.userDek) || {};
+    const masterResume = decryptResumeDoc(masterDoc, req.userDek);
+
+    const verdict = evaluateShouldIApply({
+      job,
+      profile,
+      masterResumeText: masterResume?.rawText || '',
+      dealbreakers: dealbreakers || {},
+    });
+
+    return sendSuccess(res, verdict);
+  })
+);
+
+router.get(
+  '/:id/snapshots',
+  validate({ params: idParamSchema }),
+  asyncHandler(async (req, res) => {
+    const jobDoc = await Job.findOne({ _id: req.params.id, userId: req.user.id }).lean();
+    if (!jobDoc) throw ApiError.notFound('Job not found.');
+
+    const docs = await JobSnapshot.find({ userId: req.user.id, jobId: req.params.id })
+      .sort({ retrievedAt: -1 })
+      .lean();
+
+    const snapshots = docs.map((d) => decryptSnapshotDoc(d, req.userDek));
+    const latestDiff =
+      snapshots.length >= 2
+        ? computeLineDiff(snapshots[1].jdText, snapshots[0].jdText)
+        : null;
+
+    return sendSuccess(res, { snapshots, latestDiff });
+  })
+);
+
+router.post(
+  '/:id/snapshots',
+  validate({ params: idParamSchema, body: reSnapshotSchema }),
+  asyncHandler(async (req, res) => {
+    const jobDoc = await Job.findOne({ _id: req.params.id, userId: req.user.id }).lean();
+    if (!jobDoc) throw ApiError.notFound('Job not found.');
+    const job = decryptJobDoc(jobDoc, req.userDek);
+
+    const snapshot = await createPostingSnapshot({
+      userId: req.user.id,
+      jobId: job._id,
+      company: job.company,
+      title: req.body.title || job.title,
+      link: req.body.link !== undefined ? req.body.link : job.link,
+      jdText: req.body.jdText !== undefined ? req.body.jdText : job.jdText,
+      postedDate: req.body.postedDate || job.postedDate || null,
+      trigger: 'manual',
+      dek: req.userDek,
+    });
+
+    const docs = await JobSnapshot.find({ userId: req.user.id, jobId: req.params.id })
+      .sort({ retrievedAt: -1 })
+      .lean();
+    const snapshots = docs.map((d) => decryptSnapshotDoc(d, req.userDek));
+    const latestDiff =
+      snapshots.length >= 2
+        ? computeLineDiff(snapshots[1].jdText, snapshots[0].jdText)
+        : null;
+
+    return sendSuccess(res, { snapshot, snapshots, latestDiff }, 201);
+  })
+);
+
 router.patch(
   '/:id',
   validate({ params: idParamSchema, body: updateJobSchema }),
@@ -247,8 +450,10 @@ router.patch(
     const updates = { ...req.body };
     const statusNote = updates.statusNote;
     delete updates.statusNote;
+    delete updates.overrideDuplicate;
 
     if (updates.followUpDate === '') updates.followUpDate = null;
+    if (updates.postedDate === '') updates.postedDate = null;
     if (updates.linkedResumeVersionId === '') updates.linkedResumeVersionId = null;
 
     if (updates.linkedResumeVersionId) {
@@ -265,6 +470,8 @@ router.patch(
       'source',
       'status',
       'followUpDate',
+      'postedDate',
+      'salaryRangeText',
       'matchScore',
       'linkedResumeVersionId',
       'emailStyleUsed',
@@ -277,6 +484,12 @@ router.patch(
         job[k] = updates[k];
       }
     }
+    if (updates.link !== undefined) {
+      job.canonicalUrlHash = computeCanonicalUrlHash(updates.link);
+    }
+    if (updates.jdText !== undefined) {
+      job.jdFingerprint = computeJdFingerprint(updates.jdText);
+    }
     Object.assign(job, encryptedFields);
 
     if (
@@ -288,6 +501,21 @@ router.patch(
     }
 
     await job.save();
+
+    if (updates.status === 'Applied' && previousStatus !== 'Applied') {
+      const decrypted = decryptJobDoc(job.toObject(), req.userDek);
+      await createPostingSnapshot({
+        userId: req.user.id,
+        jobId: job._id,
+        company: decrypted.company,
+        title: decrypted.title,
+        link: decrypted.link,
+        jdText: decrypted.jdText,
+        postedDate: decrypted.postedDate,
+        trigger: 'applied',
+        dek: req.userDek,
+      });
+    }
 
     let app = await Application.findOne({ userId: req.user.id, jobId: job._id });
     if (!app) {
@@ -353,6 +581,21 @@ router.patch(
     }
     await job.save();
 
+    if (status === 'Applied' && previousStatus !== 'Applied') {
+      const decrypted = decryptJobDoc(job.toObject(), req.userDek);
+      await createPostingSnapshot({
+        userId: req.user.id,
+        jobId: job._id,
+        company: decrypted.company,
+        title: decrypted.title,
+        link: decrypted.link,
+        jdText: decrypted.jdText,
+        postedDate: decrypted.postedDate,
+        trigger: 'applied',
+        dek: req.userDek,
+      });
+    }
+
     let app = await Application.findOne({ userId: req.user.id, jobId: job._id });
     if (!app) {
       app = new Application({
@@ -400,7 +643,11 @@ router.delete(
       throw ApiError.notFound('Job not found.');
     }
 
-    await Application.deleteOne({ userId: req.user.id, jobId: deleted._id });
+    await Promise.all([
+      Application.deleteOne({ userId: req.user.id, jobId: deleted._id }),
+      JobSnapshot.deleteMany({ userId: req.user.id, jobId: deleted._id }),
+    ]);
+
     return sendSuccess(res, { deletedId: req.params.id });
   })
 );

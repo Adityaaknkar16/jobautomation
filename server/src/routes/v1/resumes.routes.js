@@ -13,7 +13,7 @@ import {
   normalizeResumeText,
   parseResumeSections,
 } from '../../services/resumeParser.js';
-import { decryptResumeDoc, encryptResumeFields } from '../../services/fieldCrypto.js';
+import { decryptJobDoc, decryptResumeDoc, encryptResumeFields } from '../../services/fieldCrypto.js';
 import {
   deleteEncryptedResumeFile,
   readEncryptedResumeFile,
@@ -21,6 +21,7 @@ import {
 } from '../../services/encryptedStorage.js';
 import { signFileDownloadToken, verifyFileDownloadToken } from '../../utils/encryption.js';
 import { recordAuditLog } from '../../services/auditService.js';
+import { analyzeResumeForAts, buildAtsFixedResumeText } from '../../services/atsChecker.js';
 
 const router = express.Router();
 router.use(requireAuth);
@@ -28,14 +29,36 @@ router.use(requireAuth);
 const upload = multer({
   storage: multer.memoryStorage(),
   limits: {
-    fileSize: 5 * 1024 * 1024, // 5 MB strict limit
+    fileSize: 5 * 1024 * 1024,
   },
 });
 
 const updateMasterSchema = z.object({
   title: z.string().trim().min(1).max(160).optional(),
   baseCategory: z.string().trim().min(1).max(60).optional(),
+  templateStyle: z.enum(['classic', 'modern-clean', 'compact']).optional(),
   rawText: z.string().trim().min(10, 'Resume text must be at least 10 characters').max(100000),
+});
+
+const createBaseVersionSchema = z.object({
+  title: z.string().trim().min(1, 'Title is required').max(160),
+  baseCategory: z.string().trim().min(1).max(60).default('Backend'),
+  templateStyle: z.enum(['classic', 'modern-clean', 'compact']).optional().default('classic'),
+  rawText: z.string().trim().min(10, 'Resume text must be at least 10 characters').max(100000),
+});
+
+const atsFixSchema = z.object({
+  resumeId: z
+    .union([
+      z.null(),
+      z.literal(''),
+      z.string().refine((v) => mongoose.isValidObjectId(v), { message: 'Invalid resumeId' }),
+    ])
+    .optional(),
+  rawText: z.string().max(100000).optional(),
+  title: z.string().trim().max(160).optional(),
+  templateStyle: z.enum(['classic', 'modern-clean', 'compact']).optional().default('classic'),
+  saveVersion: z.boolean().optional().default(true),
 });
 
 const idParamSchema = z.object({
@@ -52,14 +75,24 @@ router.get(
   asyncHandler(async (req, res) => {
     const docs = await Resume.find({ userId: req.user.id })
       .populate('jobId', 'company title status')
-      .sort({ isMaster: -1, updatedAt: -1 })
+      .sort({ isMaster: -1, isBaseVersion: -1, updatedAt: -1 })
       .lean();
 
-    const resumes = docs.map((d) => decryptResumeDoc(d, req.userDek));
+    const resumes = docs.map((d) => ({
+      ...decryptResumeDoc(d, req.userDek),
+      job: d.jobId && typeof d.jobId === 'object' ? d.jobId : null,
+    }));
     const master = resumes.find((r) => r.isMaster) || null;
-    const versions = resumes.filter((r) => !r.isMaster);
+    const baseVersions = resumes.filter((r) => !r.isMaster && r.isBaseVersion);
+    const tailoredVersions = resumes.filter((r) => !r.isMaster && !r.isBaseVersion);
 
-    return sendSuccess(res, { master, versions, resumes });
+    return sendSuccess(res, {
+      master,
+      baseVersions,
+      tailoredVersions,
+      versions: resumes.filter((r) => !r.isMaster),
+      resumes,
+    });
   })
 );
 
@@ -116,6 +149,7 @@ router.post(
         $set: {
           userId: req.user.id,
           isMaster: true,
+          isBaseVersion: true,
           title,
           mimeType,
           encryptedFileKey: storageKey,
@@ -152,6 +186,8 @@ router.put(
     if (existing) {
       if (req.body.title) existing.title = req.body.title;
       if (req.body.baseCategory) existing.baseCategory = req.body.baseCategory;
+      if (req.body.templateStyle) existing.templateStyle = req.body.templateStyle;
+      existing.isBaseVersion = true;
       existing.rawTextEncrypted = encryptedFields.rawTextEncrypted;
       existing.structuredEncrypted = encryptedFields.structuredEncrypted;
       await existing.save();
@@ -169,8 +205,10 @@ router.put(
     const created = await Resume.create({
       userId: req.user.id,
       isMaster: true,
+      isBaseVersion: true,
       title: req.body.title || 'Master Resume',
       baseCategory: req.body.baseCategory || 'General',
+      templateStyle: req.body.templateStyle || 'classic',
       ...encryptedFields,
     });
 
@@ -182,6 +220,153 @@ router.put(
     });
 
     return sendSuccess(res, { resume: decryptResumeDoc(created.toObject(), req.userDek) }, 201);
+  })
+);
+
+// --- Additional Base Versions (Backend, Full-Stack, Data, etc.) ---
+
+router.post(
+  '/base',
+  validate({ body: createBaseVersionSchema }),
+  asyncHandler(async (req, res) => {
+    const normalized = normalizeResumeText(req.body.rawText);
+    const structured = parseResumeSections(normalized);
+    const encryptedFields = encryptResumeFields({ rawText: normalized, structured }, req.userDek);
+
+    const created = await Resume.create({
+      userId: req.user.id,
+      isMaster: false,
+      isBaseVersion: true,
+      title: req.body.title,
+      baseCategory: req.body.baseCategory,
+      templateStyle: req.body.templateStyle,
+      ...encryptedFields,
+    });
+
+    return sendSuccess(res, { resume: decryptResumeDoc(created.toObject(), req.userDek) }, 201);
+  })
+);
+
+// --- ATS Resume Checker & Fixer ---
+
+router.post(
+  '/ats-check',
+  upload.single('file'),
+  asyncHandler(async (req, res) => {
+    let rawText = typeof req.body?.rawText === 'string' ? req.body.rawText : '';
+    let buffer = null;
+    let fileType = null;
+    let jdText = typeof req.body?.jdText === 'string' ? req.body.jdText : '';
+
+    if (req.file) {
+      const parsed = await extractTextFromResumeBuffer({
+        buffer: req.file.buffer,
+        originalName: req.file.originalname,
+        mimeType: req.file.mimetype,
+      });
+      rawText = parsed.text;
+      buffer = req.file.buffer;
+      fileType = parsed.fileType;
+    } else if (req.body?.resumeId && mongoose.isValidObjectId(req.body.resumeId)) {
+      const doc = await Resume.findOne({ _id: req.body.resumeId, userId: req.user.id }).lean();
+      if (!doc) throw ApiError.notFound('Resume not found.');
+      const decoded = decryptResumeDoc(doc, req.userDek);
+      rawText = rawText || decoded.rawText;
+      if (doc.encryptedFileKey) {
+        try {
+          buffer = await readEncryptedResumeFile({
+            storageKey: doc.encryptedFileKey,
+            dekBuffer: req.userDek,
+          });
+          fileType = doc.mimeType?.includes('wordprocessingml') ? 'docx' : 'pdf';
+        } catch {
+          // Proceed with text analysis if binary was removed
+        }
+      }
+    }
+
+    if (req.body?.jobId && mongoose.isValidObjectId(req.body.jobId) && !jdText) {
+      const jobDoc = await Job.findOne({ _id: req.body.jobId, userId: req.user.id }).lean();
+      if (!jobDoc) throw ApiError.notFound('Job not found.');
+      jdText = decryptJobDoc(jobDoc, req.userDek).jdText;
+    }
+
+    if (!rawText.trim()) {
+      throw ApiError.badRequest('Upload a PDF/DOCX, choose a saved resume, or paste resume text.');
+    }
+
+    const report = analyzeResumeForAts({ rawText, buffer, fileType, jdText });
+    return sendSuccess(res, report);
+  })
+);
+
+router.post(
+  '/ats-fix',
+  validate({ body: atsFixSchema }),
+  asyncHandler(async (req, res) => {
+    let rawText = req.body.rawText || '';
+    let baseTitle = req.body.title || 'ATS-Safe Resume';
+
+    if (req.body.resumeId) {
+      const doc = await Resume.findOne({ _id: req.body.resumeId, userId: req.user.id }).lean();
+      if (!doc) throw ApiError.notFound('Resume not found.');
+      const decoded = decryptResumeDoc(doc, req.userDek);
+      rawText = rawText || decoded.rawText;
+      if (!req.body.title) {
+        baseTitle = `${decoded.title} (ATS-Safe)`;
+      }
+    }
+
+    if (!rawText.trim()) {
+      throw ApiError.badRequest('No resume text provided to normalize.');
+    }
+
+    const fixedText = buildAtsFixedResumeText(rawText);
+    const atsReport = analyzeResumeForAts({ rawText: fixedText });
+
+    let savedResume = null;
+    if (req.body.saveVersion) {
+      const structured = parseResumeSections(fixedText);
+      const encrypted = encryptResumeFields({ rawText: fixedText, structured }, req.userDek);
+      const created = await Resume.create({
+        userId: req.user.id,
+        isMaster: false,
+        isBaseVersion: false,
+        baseCategory: 'General',
+        templateStyle: req.body.templateStyle,
+        title: baseTitle.slice(0, 150),
+        ...encrypted,
+      });
+      savedResume = decryptResumeDoc(created.toObject(), req.userDek);
+    }
+
+    return sendSuccess(res, {
+      fixedText,
+      atsReport,
+      resume: savedResume,
+    });
+  })
+);
+
+router.put(
+  '/:id',
+  validate({ params: idParamSchema, body: updateMasterSchema }),
+  asyncHandler(async (req, res) => {
+    const resume = await Resume.findOne({ _id: req.params.id, userId: req.user.id });
+    if (!resume) throw ApiError.notFound('Resume not found.');
+
+    const normalized = normalizeResumeText(req.body.rawText);
+    const structured = parseResumeSections(normalized);
+    const encryptedFields = encryptResumeFields({ rawText: normalized, structured }, req.userDek);
+
+    if (req.body.title) resume.title = req.body.title;
+    if (req.body.baseCategory) resume.baseCategory = req.body.baseCategory;
+    if (req.body.templateStyle) resume.templateStyle = req.body.templateStyle;
+    resume.rawTextEncrypted = encryptedFields.rawTextEncrypted;
+    resume.structuredEncrypted = encryptedFields.structuredEncrypted;
+    await resume.save();
+
+    return sendSuccess(res, { resume: decryptResumeDoc(resume.toObject(), req.userDek) });
   })
 );
 

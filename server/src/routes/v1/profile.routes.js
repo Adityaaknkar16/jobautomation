@@ -4,17 +4,25 @@ import { z } from 'zod';
 import { Profile } from '../../models/Profile.js';
 import { User } from '../../models/User.js';
 import { SavedAnswer } from '../../models/SavedAnswer.js';
+import { AnswerHistory } from '../../models/AnswerHistory.js';
+import { DealbreakerConfig } from '../../models/DealbreakerConfig.js';
 import { requireAuth } from '../../middleware/auth.js';
 import { validate } from '../../middleware/validate.js';
 import { ApiError } from '../../utils/apiError.js';
 import { asyncHandler, sendSuccess } from '../../utils/apiResponse.js';
 import { encryptField } from '../../utils/encryption.js';
 import {
+  decryptAnswerHistoryDoc,
   decryptProfileDoc,
   decryptSavedAnswerDoc,
+  encryptAnswerHistoryFields,
   encryptProfileFields,
   encryptSavedAnswerFields,
 } from '../../services/fieldCrypto.js';
+import {
+  detectAnswerConflicts,
+  inferConceptKey,
+} from '../../services/answerHistoryService.js';
 
 const router = express.Router();
 router.use(requireAuth);
@@ -68,6 +76,39 @@ const savedAnswerBodySchema = z.object({
   aliases: z.array(z.string().trim().min(1).max(120)).max(20).optional().default([]),
   answer: z.string().trim().min(1, 'Answer is required').max(4000),
   category: z.string().trim().max(60).optional().default('general'),
+});
+
+const answerHistoryBodySchema = z.object({
+  question: z.string().trim().min(1, 'Question is required').max(500),
+  answer: z.string().trim().min(1, 'Answer is required').max(4000),
+  company: z.string().trim().max(160).optional().default(''),
+  jobId: z
+    .union([
+      z.null(),
+      z.literal(''),
+      z.string().refine((v) => mongoose.isValidObjectId(v), { message: 'Invalid jobId' }),
+    ])
+    .optional(),
+  source: z.enum(['manual', 'extension']).optional().default('manual'),
+  answeredAt: z.coerce.date().optional(),
+});
+
+const dealbreakersSchema = z.object({
+  minSalaryAnnual: z.coerce.number().min(0).optional(),
+  salaryCurrency: z.string().trim().max(12).optional(),
+  allowedLocations: z.array(z.string().trim().min(1).max(100)).max(50).optional(),
+  excludedCompanies: z.array(z.string().trim().min(1).max(120)).max(100).optional(),
+  excludedKeywords: z.array(z.string().trim().min(1).max(100)).max(100).optional(),
+  maxExperienceGapYears: z.coerce.number().min(0).max(20).optional(),
+  weights: z
+    .object({
+      skills: z.coerce.number().min(0).max(100).optional(),
+      experience: z.coerce.number().min(0).max(100).optional(),
+      salary: z.coerce.number().min(0).max(100).optional(),
+      location: z.coerce.number().min(0).max(100).optional(),
+      quality: z.coerce.number().min(0).max(100).optional(),
+    })
+    .optional(),
 });
 
 const idParamSchema = z.object({
@@ -143,16 +184,64 @@ router.put(
   })
 );
 
+// --- Dealbreakers Settings ---
+
+router.get(
+  '/dealbreakers',
+  asyncHandler(async (req, res) => {
+    let config = await DealbreakerConfig.findOne({ userId: req.user.id }).lean();
+    if (!config) {
+      const created = await DealbreakerConfig.create({ userId: req.user.id });
+      config = created.toObject();
+    }
+    return sendSuccess(res, { dealbreakers: config });
+  })
+);
+
+router.put(
+  '/dealbreakers',
+  validate({ body: dealbreakersSchema }),
+  asyncHandler(async (req, res) => {
+    const updates = {};
+    for (const k of [
+      'minSalaryAnnual',
+      'salaryCurrency',
+      'allowedLocations',
+      'excludedCompanies',
+      'excludedKeywords',
+      'maxExperienceGapYears',
+    ]) {
+      if (req.body[k] !== undefined) updates[k] = req.body[k];
+    }
+    if (req.body.weights) {
+      for (const [wk, wv] of Object.entries(req.body.weights)) {
+        if (wv !== undefined) updates[`weights.${wk}`] = wv;
+      }
+    }
+
+    const config = await DealbreakerConfig.findOneAndUpdate(
+      { userId: req.user.id },
+      { $set: updates },
+      { new: true, upsert: true, runValidators: true }
+    ).lean();
+
+    return sendSuccess(res, { dealbreakers: config });
+  })
+);
+
 // --- Saved Q&A endpoints ---
 
 router.get(
   '/answers',
   asyncHandler(async (req, res) => {
-    const docs = await SavedAnswer.find({ userId: req.user.id })
-      .sort({ updatedAt: -1 })
-      .lean();
-    const answers = docs.map((d) => decryptSavedAnswerDoc(d, req.userDek));
-    return sendSuccess(res, { answers });
+    const [answerDocs, historyDocs] = await Promise.all([
+      SavedAnswer.find({ userId: req.user.id }).sort({ updatedAt: -1 }).lean(),
+      AnswerHistory.find({ userId: req.user.id }).sort({ answeredAt: -1 }).lean(),
+    ]);
+    const answers = answerDocs.map((d) => decryptSavedAnswerDoc(d, req.userDek));
+    const history = historyDocs.map((d) => decryptAnswerHistoryDoc(d, req.userDek));
+    const conflicts = detectAnswerConflicts({ savedAnswers: answers, history });
+    return sendSuccess(res, { answers, conflicts });
   })
 );
 
@@ -200,6 +289,86 @@ router.delete(
     if (!deleted) {
       throw ApiError.notFound('Saved answer not found.');
     }
+    return sendSuccess(res, { deletedId: req.params.id });
+  })
+);
+
+// --- Answer History & Conflict Detection ---
+
+router.get(
+  '/answer-history',
+  asyncHandler(async (req, res) => {
+    const [historyDocs, answerDocs] = await Promise.all([
+      AnswerHistory.find({ userId: req.user.id }).sort({ answeredAt: -1 }).lean(),
+      SavedAnswer.find({ userId: req.user.id }).lean(),
+    ]);
+
+    const allHistory = historyDocs.map((d) => decryptAnswerHistoryDoc(d, req.userDek));
+    const savedAnswers = answerDocs.map((d) => decryptSavedAnswerDoc(d, req.userDek));
+    const conflicts = detectAnswerConflicts({ savedAnswers, history: allHistory });
+
+    const q = String(req.query.q || '').trim().toLowerCase();
+    const history = q
+      ? allHistory.filter((item) =>
+          [item.question, item.answer, item.company, item.conceptKey]
+            .filter(Boolean)
+            .some((v) => v.toLowerCase().includes(q))
+        )
+      : allHistory;
+
+    return sendSuccess(res, { history, conflicts });
+  })
+);
+
+router.post(
+  '/answer-history',
+  validate({ body: answerHistoryBodySchema }),
+  asyncHandler(async (req, res) => {
+    const conceptKey = inferConceptKey(req.body.question);
+    const encrypted = encryptAnswerHistoryFields(
+      { question: req.body.question, answer: req.body.answer },
+      req.userDek
+    );
+    const created = await AnswerHistory.create({
+      userId: req.user.id,
+      conceptKey,
+      company: req.body.company || '',
+      jobId: req.body.jobId || null,
+      source: req.body.source,
+      answeredAt: req.body.answeredAt || new Date(),
+      ...encrypted,
+    });
+
+    const [historyDocs, answerDocs] = await Promise.all([
+      AnswerHistory.find({ userId: req.user.id }).sort({ answeredAt: -1 }).lean(),
+      SavedAnswer.find({ userId: req.user.id }).lean(),
+    ]);
+    const conflicts = detectAnswerConflicts({
+      savedAnswers: answerDocs.map((d) => decryptSavedAnswerDoc(d, req.userDek)),
+      history: historyDocs.map((d) => decryptAnswerHistoryDoc(d, req.userDek)),
+    });
+
+    return sendSuccess(
+      res,
+      {
+        entry: decryptAnswerHistoryDoc(created.toObject(), req.userDek),
+        conflicts,
+      },
+      201
+    );
+  })
+);
+
+router.delete(
+  '/answer-history/:id',
+  validate({ params: idParamSchema }),
+  asyncHandler(async (req, res) => {
+    const deleted = await AnswerHistory.findOneAndDelete({
+      _id: req.params.id,
+      userId: req.user.id,
+    }).lean();
+
+    if (!deleted) throw ApiError.notFound('Answer history entry not found.');
     return sendSuccess(res, { deletedId: req.params.id });
   })
 );
