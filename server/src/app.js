@@ -3,6 +3,7 @@ import cors from 'cors';
 import helmet from 'helmet';
 import cookieParser from 'cookie-parser';
 import { env } from './config/env.js';
+import { ApiError } from './utils/apiError.js';
 import { apiLimiter } from './middleware/rateLimit.js';
 import { sanitizeNoSqlMiddleware } from './middleware/sanitize.js';
 import { requireCsrfForCookies } from './middleware/csrf.js';
@@ -27,7 +28,11 @@ export function createApp() {
           scriptSrc: ["'self'"],
           styleSrc: ["'self'", "'unsafe-inline'"],
           imgSrc: ["'self'", 'data:'],
-          connectSrc: ["'self'", env.clientOrigin],
+          connectSrc: [
+            "'self'",
+            env.clientOrigin,
+            ...(!env.isProd ? ['http://localhost:*', 'http://127.0.0.1:*'] : []),
+          ],
           frameAncestors: ["'none'"],
           objectSrc: ["'none'"],
           baseUri: ["'self'"],
@@ -41,15 +46,16 @@ export function createApp() {
   );
 
   const allowedOrigins = new Set([env.clientOrigin, ...env.extraAllowedOrigins]);
+  const devLocalOriginRegex = /^https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?$/i;
 
   app.use(
     cors({
       origin(origin, callback) {
         if (!origin) return callback(null, true);
-        if (allowedOrigins.has(origin)) {
+        if (allowedOrigins.has(origin) || (!env.isProd && devLocalOriginRegex.test(origin))) {
           return callback(null, true);
         }
-        return callback(new Error(`Origin ${origin} is not allowed by CORS.`));
+        return callback(ApiError.forbidden(`Origin ${origin} is not allowed by CORS.`, 'CORS_BLOCKED'));
       },
       credentials: true,
     })

@@ -21,6 +21,15 @@ const apiKeySecretSchema = new mongoose.Schema(
       type: String,
       required: true,
     },
+    defaultModel: {
+      type: String,
+      trim: true,
+      default: '',
+    },
+    isPreferred: {
+      type: Boolean,
+      default: false,
+    },
     revokedAt: {
       type: Date,
       default: null,

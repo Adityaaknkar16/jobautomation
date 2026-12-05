@@ -13,10 +13,20 @@ const resumeSchema = new mongoose.Schema(
       default: false,
       index: true,
     },
+    isBaseVersion: {
+      type: Boolean,
+      default: false,
+      index: true,
+    },
     baseCategory: {
       type: String,
       trim: true,
       default: 'General',
+    },
+    templateStyle: {
+      type: String,
+      enum: ['classic', 'modern-clean', 'compact'],
+      default: 'classic',
     },
     title: {
       type: String,

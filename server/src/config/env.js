@@ -94,7 +94,15 @@ export const env = {
   extraAllowedOrigins: extraOrigins,
   webAuthnRpId: process.env.WEBAUTHN_RP_ID || derivedRpId,
   webAuthnRpName: process.env.WEBAUTHN_RP_NAME || 'JobPilot',
-  webAuthnOrigins: Array.from(new Set([clientOrigin, ...extraOrigins])),
+  webAuthnOrigins: Array.from(
+    new Set([
+      clientOrigin,
+      ...extraOrigins,
+      ...(!isProd
+        ? ['http://localhost:5173', 'http://localhost:5174', 'http://127.0.0.1:5173', 'http://127.0.0.1:5174']
+        : []),
+    ])
+  ),
   mongodbUri: isProd
     ? requireOrDevEphemeral('MONGODB_URI', 16)
     : process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/jobpilot',

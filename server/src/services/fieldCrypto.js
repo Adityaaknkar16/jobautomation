@@ -85,7 +85,9 @@ export function decryptResumeDoc(doc, dek) {
     _id: doc._id,
     userId: doc.userId,
     isMaster: Boolean(doc.isMaster),
+    isBaseVersion: Boolean(doc.isBaseVersion),
     baseCategory: doc.baseCategory || 'General',
+    templateStyle: doc.templateStyle || 'classic',
     title: doc.title,
     jobId: doc.jobId || null,
     originalFileName: decryptField(doc.originalFileNameEncrypted, dek),
@@ -125,6 +127,10 @@ export function decryptJobDoc(doc, dek, activityTimeline = undefined) {
     matchScore: doc.matchScore ?? null,
     linkedResumeVersionId: doc.linkedResumeVersionId || null,
     emailStyleUsed: doc.emailStyleUsed || '',
+    postedDate: doc.postedDate || null,
+    salaryRangeText: doc.salaryRangeText || '',
+    canonicalUrlHash: doc.canonicalUrlHash || '',
+    jdFingerprint: doc.jdFingerprint || '',
     appliedAt: doc.appliedAt || null,
     order: doc.order ?? 0,
     createdAt: doc.createdAt,
@@ -183,5 +189,109 @@ export function decryptSavedAnswerDoc(doc, dek) {
     category: doc.category || 'general',
     createdAt: doc.createdAt,
     updatedAt: doc.updatedAt,
+  };
+}
+
+export function encryptSnapshotFields({ url, jdText }, dek) {
+  return {
+    urlEncrypted: encryptField(url || '', dek),
+    jdTextEncrypted: encryptField(jdText || '', dek),
+  };
+}
+
+export function decryptSnapshotDoc(doc, dek) {
+  if (!doc) return null;
+  return {
+    _id: doc._id,
+    userId: doc.userId,
+    jobId: doc.jobId,
+    trigger: doc.trigger,
+    company: doc.company,
+    title: doc.title,
+    url: decryptField(doc.urlEncrypted, dek),
+    canonicalUrlHash: doc.canonicalUrlHash || '',
+    jdText: decryptField(doc.jdTextEncrypted, dek),
+    jdFingerprint: doc.jdFingerprint || '',
+    postedDate: doc.postedDate || null,
+    retrievedAt: doc.retrievedAt,
+    createdAt: doc.createdAt,
+  };
+}
+
+export function encryptDraftFields(input, dek) {
+  const out = {};
+  if (input.recipientName !== undefined) {
+    out.recipientNameEncrypted = encryptField(input.recipientName, dek);
+  }
+  if (input.recipientEmail !== undefined) {
+    out.recipientEmailEncrypted = encryptField(input.recipientEmail, dek);
+  }
+  if (input.subject !== undefined) {
+    out.subjectEncrypted = encryptField(input.subject, dek);
+  }
+  if (input.body !== undefined) {
+    out.bodyEncrypted = encryptField(input.body, dek);
+  }
+  return out;
+}
+
+export function decryptDraftDoc(doc, dek) {
+  if (!doc) return null;
+  return {
+    _id: doc._id,
+    userId: doc.userId,
+    jobId: doc.jobId || null,
+    kind: doc.kind,
+    style: doc.style || 'concise',
+    language: doc.language || 'en',
+    recipientName: decryptField(doc.recipientNameEncrypted, dek),
+    recipientEmail: decryptField(doc.recipientEmailEncrypted, dek),
+    subject: decryptField(doc.subjectEncrypted, dek),
+    body: decryptField(doc.bodyEncrypted, dek),
+    status: doc.status || 'draft',
+    provider: doc.provider || '',
+    model: doc.model || '',
+    createdAt: doc.createdAt,
+    updatedAt: doc.updatedAt,
+  };
+}
+
+export function encryptSnippetFields({ content }, dek) {
+  return content !== undefined ? { contentEncrypted: encryptField(content, dek) } : {};
+}
+
+export function decryptSnippetDoc(doc, dek) {
+  if (!doc) return null;
+  return {
+    _id: doc._id,
+    userId: doc.userId,
+    title: doc.title,
+    tags: Array.isArray(doc.tags) ? doc.tags : [],
+    content: decryptField(doc.contentEncrypted, dek),
+    usageCount: doc.usageCount || 0,
+    createdAt: doc.createdAt,
+    updatedAt: doc.updatedAt,
+  };
+}
+
+export function encryptAnswerHistoryFields({ question, answer }, dek) {
+  const out = {};
+  if (question !== undefined) out.questionEncrypted = encryptField(question, dek);
+  if (answer !== undefined) out.answerEncrypted = encryptField(answer, dek);
+  return out;
+}
+
+export function decryptAnswerHistoryDoc(doc, dek) {
+  if (!doc) return null;
+  return {
+    _id: doc._id,
+    userId: doc.userId,
+    question: decryptField(doc.questionEncrypted, dek),
+    answer: decryptField(doc.answerEncrypted, dek),
+    conceptKey: doc.conceptKey || 'general',
+    company: doc.company || '',
+    jobId: doc.jobId || null,
+    source: doc.source || 'manual',
+    answeredAt: doc.answeredAt,
   };
 }

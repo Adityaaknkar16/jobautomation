@@ -98,10 +98,14 @@ async function request(path, options = {}, allowRetry = true) {
 
   if (!res.ok || payload?.success === false) {
     const err = payload?.error || {};
+    const fallbackMessage =
+      res.status >= 500 && !payload
+        ? 'Backend API unreachable or returned 500. Ensure MongoDB is running and `npm run dev:server` is active on port 5000.'
+        : `Request failed with status ${res.status}`;
     throw new ApiClientError(
       res.status,
       err.code || 'REQUEST_FAILED',
-      err.message || `Request failed with status ${res.status}`,
+      err.message || fallbackMessage,
       err.details || null
     );
   }

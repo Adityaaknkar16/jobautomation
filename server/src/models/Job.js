@@ -25,6 +25,10 @@ const jobSchema = new mongoose.Schema(
     locationEncrypted: { type: String, default: '' },
     jdTextEncrypted: { type: String, default: '' },
     notesEncrypted: { type: String, default: '' },
+    canonicalUrlHash: { type: String, default: '', index: true },
+    jdFingerprint: { type: String, default: '', index: true },
+    postedDate: { type: Date, default: null },
+    salaryRangeText: { type: String, trim: true, default: '' },
 
     source: {
       type: String,
