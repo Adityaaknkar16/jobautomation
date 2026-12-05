@@ -3,17 +3,26 @@ import assert from 'node:assert/strict';
 import { safeFetch } from '../src/utils/ssrf.js';
 import { analyzeJobQualityFlags } from '../src/services/jobQualityFlags.js';
 import {
+  balanceJobsAcrossPlatforms,
   buildJobBoardSearchLinks,
+  fetchJobsForSource,
   filterDedupeAndScoreJobs,
   isPathAllowedByRobots,
+  normalizeCompanySlug,
+  parseArbeitnowJobs,
   parseAshbyJobs,
   parseGreenhouseJobs,
+  parseHimalayasJobs,
   parseHnHiringComments,
+  parseJobicyJobs,
   parseLeverJobs,
   parseRemoteOkJobs,
   parseRemotiveJobs,
+  parseRemotiveRss,
+  parseTheMuseJobs,
   parseWeWorkRemotelyRss,
   parseWorkableJobs,
+  parseWorkingNomadsJobs,
 } from '../src/services/jobDiscovery.js';
 
 describe('Phase 3 job quality flags & public discovery service', () => {
@@ -324,5 +333,173 @@ Disallow: /private/
     } finally {
       globalThis.fetch = origFetch;
     }
+  });
+
+  it('normalizes Arbeitnow, Jobicy, and The Muse feeds and extracts ATS slugs from full URLs', () => {
+    assert.equal(normalizeCompanySlug('https://boards.greenhouse.io/stripe'), 'stripe');
+    assert.equal(normalizeCompanySlug('https://jobs.lever.co/netflix'), 'netflix');
+    assert.equal(normalizeCompanySlug('linear'), 'linear');
+
+    const arb = parseArbeitnowJobs({
+      data: [
+        {
+          company_name: 'EuroTech',
+          title: 'Full Stack Engineer',
+          url: 'https://www.arbeitnow.com/jobs/1',
+          location: 'Berlin',
+          remote: true,
+          description: '<p>TypeScript & Node.js</p>',
+          created_at: 1795000000,
+        },
+      ],
+    });
+    assert.equal(arb[0].platform, 'arbeitnow');
+    assert.equal(arb[0].company, 'EuroTech');
+
+    const jcy = parseJobicyJobs({
+      jobs: [
+        {
+          companyName: 'RemoteHub',
+          jobTitle: 'Backend API Dev',
+          url: 'https://jobicy.com/jobs/2',
+          jobGeo: 'Anywhere',
+          jobExcerpt: '<p>Go & Postgres</p>',
+          annualSalaryMin: '90000',
+          annualSalaryMax: '120000',
+          salaryCurrency: 'USD',
+        },
+      ],
+    });
+    assert.equal(jcy[0].platform, 'jobicy');
+    assert.match(jcy[0].salaryRangeText, /USD 90000 - 120000/);
+
+    const muse = parseTheMuseJobs({
+      results: [
+        {
+          name: 'Platform Engineer',
+          company: { name: 'MuseCorp' },
+          refs: { landing_page: 'https://www.themuse.com/jobs/musecorp/platform' },
+          locations: [{ name: 'Flexible / Remote' }],
+          contents: '<p>Kubernetes and Python</p>',
+          publication_date: '2026-11-28T00:00:00Z',
+        },
+      ],
+    });
+    assert.equal(muse[0].platform, 'themuse');
+    assert.equal(muse[0].company, 'MuseCorp');
+  });
+
+  it('decodes hex/decimal HTML entities in HN Hiring comments and extracts clean job URLs', () => {
+    const parsed = parseHnHiringComments({
+      children: [
+        {
+          id: 499001,
+          created_at: '2026-12-03T18:00:00Z',
+          text: '<p>Topcalls (<a href="https://www.topcalls.ai" rel="nofollow">https:&#x2F;&#x2F;www.topcalls.ai</a>) | Security Eng&#x27;s &amp; Founder &#47; Remote</p>',
+        },
+      ],
+    });
+    assert.equal(parsed.length, 1);
+    assert.equal(parsed[0].link, 'https://www.topcalls.ai');
+    assert.match(parsed[0].title, /https:\/\/www\.topcalls\.ai/);
+    assert.match(parsed[0].title, /Security Eng's & Founder \/ Remote/);
+    assert.doesNotMatch(parsed[0].title, /&#x2F;|&#x27;|&#47;/i);
+  });
+
+  it('normalizes Himalayas, Working Nomads, and Remotive RSS feeds and respects Remotive robots.txt RSS fallback', async () => {
+    const himalayas = parseHimalayasJobs({
+      jobs: [
+        {
+          title: 'Fullstack Engineer',
+          companyName: 'CloudPeak',
+          applicationLink: 'https://himalayas.app/jobs/cloudpeak/fullstack',
+          locationRestrictions: [{ name: 'United States' }],
+          description: '<p>TypeScript &amp; React</p>',
+          minSalary: 110000,
+          maxSalary: 145000,
+          currency: 'USD',
+          salaryPeriod: 'annual',
+          pubDate: 1795000000,
+        },
+      ],
+    });
+    assert.equal(himalayas[0].platform, 'himalayas');
+    assert.equal(himalayas[0].company, 'CloudPeak');
+    assert.match(himalayas[0].salaryRangeText, /USD 110000 - 145000/);
+
+    const wn = parseWorkingNomadsJobs([
+      {
+        title: 'Backend Node Engineer',
+        company_name: 'NomadLab',
+        url: 'https://www.workingnomads.com/jobs/node-1',
+        location: 'Anywhere',
+        description: '<p>Node.js & PostgreSQL</p>',
+        pub_date: '2026-12-01T00:00:00Z',
+      },
+    ]);
+    assert.equal(wn[0].platform, 'workingnomads');
+    assert.equal(wn[0].company, 'NomadLab');
+
+    const rss = parseRemotiveRss(`
+      <rss><channel>
+        <item>
+          <title><![CDATA[Senior React Dev at RemoteCraft]]></title>
+          <link>https://remotive.com/remote-jobs/react-dev</link>
+          <description><![CDATA[<p>Build React apps</p>]]></description>
+          <pubDate>Thu, 04 Dec 2026 12:00:00 GMT</pubDate>
+        </item>
+      </channel></rss>
+    `);
+    assert.equal(rss.length, 1);
+    assert.equal(rss[0].platform, 'remotive');
+    assert.equal(rss[0].company, 'RemoteCraft');
+    assert.equal(rss[0].title, 'Senior React Dev');
+
+    const seenUrls = [];
+    const mockFetch = async (url) => {
+      seenUrls.push(url);
+      if (url === 'https://remotive.com/robots.txt') {
+        return { ok: true, status: 200, text: 'User-agent: *\nDisallow: /api/\n' };
+      }
+      if (url === 'https://remotive.com/remote-jobs/feed') {
+        return {
+          ok: true,
+          status: 200,
+          text: '<rss><channel><item><title>Platform Eng at StreamCo</title><link>https://remotive.com/remote-jobs/streamco</link><description>Go and K8s</description></item></channel></rss>',
+        };
+      }
+      throw new Error(`Unexpected URL ${url}`);
+    };
+
+    const viaRss = await fetchJobsForSource(
+      { platform: 'remotive', companyIdentifier: '', keywords: [] },
+      { fetchImpl: mockFetch }
+    );
+    assert.equal(viaRss.length, 1);
+    assert.equal(viaRss[0].company, 'StreamCo');
+    assert.ok(!seenUrls.includes('https://remotive.com/api/remote-jobs'));
+  });
+
+  it('balances discovered jobs across websites within score tiers without letting one feed monopolize the inbox', () => {
+    const hnBucket = Array.from({ length: 10 }, (_, i) => ({
+      platform: 'hn_hiring',
+      title: `HN Job ${i}`,
+      matchScore: 0,
+    }));
+    const arbeitBucket = [
+      { platform: 'arbeitnow', title: 'High Match Arbeit', matchScore: 75 },
+      { platform: 'arbeitnow', title: 'Arbeit 0', matchScore: 0 },
+    ];
+    const himalayasBucket = [
+      { platform: 'himalayas', title: 'Hima 0', matchScore: 0 },
+      { platform: 'himalayas', title: 'Hima 1', matchScore: 0 },
+    ];
+
+    const balanced = balanceJobsAcrossPlatforms([hnBucket, arbeitBucket, himalayasBucket], 5);
+    assert.equal(balanced[0].title, 'High Match Arbeit');
+    const tier0Platforms = balanced.slice(1).map((j) => j.platform);
+    assert.ok(tier0Platforms.includes('hn_hiring'));
+    assert.ok(tier0Platforms.includes('arbeitnow'));
+    assert.ok(tier0Platforms.includes('himalayas'));
   });
 });

@@ -20,15 +20,47 @@ import {
 import { api } from '../lib/api.js';
 
 const PLATFORM_OPTIONS = [
-  { value: 'greenhouse', label: 'Greenhouse (Company Board)', needsSlug: true, placeholder: 'e.g. stripe' },
-  { value: 'lever', label: 'Lever (Company Board)', needsSlug: true, placeholder: 'e.g. netflix' },
-  { value: 'ashby', label: 'Ashby (Company Board)', needsSlug: true, placeholder: 'e.g. linear' },
-  { value: 'workable', label: 'Workable (Company Board)', needsSlug: true, placeholder: 'e.g. company-slug' },
+  { value: 'arbeitnow', label: 'Arbeitnow (Public Job Board API)', needsSlug: false, placeholder: '' },
+  { value: 'himalayas', label: 'Himalayas (Public Remote API)', needsSlug: false, placeholder: '' },
+  { value: 'jobicy', label: 'Jobicy (Public Remote Jobs API)', needsSlug: false, placeholder: '' },
+  { value: 'themuse', label: 'The Muse (Public Tech Jobs API)', needsSlug: false, placeholder: '' },
+  { value: 'workingnomads', label: 'Working Nomads (Public Remote API)', needsSlug: false, placeholder: '' },
+  { value: 'remotive', label: 'Remotive (Public Feed / API)', needsSlug: false, placeholder: '' },
   { value: 'remoteok', label: 'RemoteOK (Public API)', needsSlug: false, placeholder: '' },
-  { value: 'remotive', label: 'Remotive (Public API)', needsSlug: false, placeholder: '' },
   { value: 'weworkremotely', label: 'WeWorkRemotely (RSS)', needsSlug: false, placeholder: '' },
   { value: 'hn_hiring', label: "Hacker News Who's Hiring", needsSlug: false, placeholder: '' },
+  { value: 'greenhouse', label: 'Greenhouse (Company Board)', needsSlug: true, placeholder: 'e.g. stripe (or full URL)' },
+  { value: 'lever', label: 'Lever (Company Board)', needsSlug: true, placeholder: 'e.g. netflix (or full URL)' },
+  { value: 'ashby', label: 'Ashby (Company Board)', needsSlug: true, placeholder: 'e.g. linear (or full URL)' },
+  { value: 'workable', label: 'Workable (Company Board)', needsSlug: true, placeholder: 'e.g. company-slug (or full URL)' },
 ];
+
+const STARTER_PUBLIC_PLATFORMS = [
+  'arbeitnow',
+  'himalayas',
+  'jobicy',
+  'themuse',
+  'workingnomads',
+  'remotive',
+  'weworkremotely',
+  'hn_hiring',
+];
+
+const PLATFORM_LABELS = {
+  arbeitnow: 'Arbeitnow',
+  himalayas: 'Himalayas',
+  jobicy: 'Jobicy',
+  themuse: 'The Muse',
+  workingnomads: 'Working Nomads',
+  remotive: 'Remotive',
+  remoteok: 'RemoteOK',
+  weworkremotely: 'WeWorkRemotely',
+  hn_hiring: 'HN Hiring',
+  greenhouse: 'Greenhouse',
+  lever: 'Lever',
+  ashby: 'Ashby',
+  workable: 'Workable',
+};
 
 const VERDICT_BADGE_STYLES = {
   Yes: 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-300',
@@ -65,16 +97,18 @@ export function DiscoveryPage() {
 
   const [activeTab, setActiveTab] = useState('inbox');
   const [inboxFilter, setInboxFilter] = useState('new');
+  const [platformFilter, setPlatformFilter] = useState('all');
   const [searchText, setSearchText] = useState('');
   const [minScoreFilter, setMinScoreFilter] = useState(0);
   const [expandedJobId, setExpandedJobId] = useState(null);
   const [msg, setMsg] = useState({ type: '', text: '' });
+  const [lastCrawlSummary, setLastCrawlSummary] = useState(null);
 
   // Instant Live Public Job Search
   const [quickForm, setQuickForm] = useState({
-    keywordsText: 'react, node',
+    keywordsText: '',
     locationsText: '',
-    platforms: ['remotive', 'remoteok', 'weworkremotely', 'hn_hiring'],
+    platforms: [...STARTER_PUBLIC_PLATFORMS, 'remoteok'],
     atsPlatform: '',
     companySlug: '',
   });
@@ -117,8 +151,13 @@ export function DiscoveryPage() {
   });
 
   const { data: inboxData, isLoading: loadingInbox } = useQuery({
-    queryKey: ['discover', 'inbox', inboxFilter],
-    queryFn: () => api.get(`/discover/inbox?status=${encodeURIComponent(inboxFilter)}`),
+    queryKey: ['discover', 'inbox', inboxFilter, platformFilter],
+    queryFn: () =>
+      api.get(
+        `/discover/inbox?status=${encodeURIComponent(inboxFilter)}${
+          platformFilter !== 'all' ? `&platform=${encodeURIComponent(platformFilter)}` : ''
+        }`
+      ),
   });
 
   const { data: searchLinksData, refetch: refetchSearchLinks } = useQuery({
@@ -131,7 +170,14 @@ export function DiscoveryPage() {
 
   const sources = sourcesData?.sources || [];
   const rawInboxJobs = inboxData?.jobs || [];
+  const platformCounts = inboxData?.platformCounts || {};
+  const totalInboxCount = inboxData?.totalCount ?? rawInboxJobs.length;
   const searchLinks = searchLinksData?.links || [];
+
+  const configuredPlatformsSet = new Set(sources.map((s) => s.platform));
+  const missingStarterPlatforms = STARTER_PUBLIC_PLATFORMS.filter(
+    (pf) => !configuredPlatformsSet.has(pf)
+  );
 
   const filteredInboxJobs = rawInboxJobs.filter((job) => {
     if ((job.matchScore ?? 0) < minScoreFilter) return false;
@@ -143,17 +189,21 @@ export function DiscoveryPage() {
   });
 
   const runDiscoveryMutation = useMutation({
-    mutationFn: (sourceIds) =>
-      api.post('/discover/run', sourceIds ? { sourceIds } : {}),
+    mutationFn: (opts) => {
+      if (Array.isArray(opts)) return api.post('/discover/run', { sourceIds: opts });
+      return api.post('/discover/run', opts || {});
+    },
     onSuccess: (res) => {
       queryClient.invalidateQueries({ queryKey: ['sources'] });
       queryClient.invalidateQueries({ queryKey: ['discover', 'inbox'] });
       const results = res.results || [];
+      setLastCrawlSummary(results);
       const created = results.reduce((acc, r) => acc + (r.storedNew || 0), 0);
       const fetchedTotal = results.reduce((acc, r) => acc + (r.fetched || 0), 0);
       const matchedTotal = results.reduce((acc, r) => acc + (r.matched || 0), 0);
+      const succeeded = results.filter((r) => r.status === 'success').length;
       const errors = results.filter((r) => r.status === 'error');
-      if (errors.length > 0 && created === 0 && fetchedTotal === 0) {
+      if (errors.length > 0 && succeeded === 0) {
         setMsg({
           type: 'error',
           text: `Discovery finished with errors (${errors[0].error || 'fetch failed'}).`,
@@ -161,7 +211,9 @@ export function DiscoveryPage() {
       } else {
         setMsg({
           type: 'success',
-          text: `Discovery complete across ${results.length} source(s): fetched ${fetchedTotal}, matched ${matchedTotal}, added ${created} new to Inbox.`,
+          text: `Discovery ran across ${results.length} source(s) (${succeeded} succeeded${
+            errors.length > 0 ? `, ${errors.length} blocked/failed` : ''
+          }): fetched ${fetchedTotal}, matched ${matchedTotal}, added ${created} new to Inbox.`,
         });
       }
     },
@@ -202,6 +254,18 @@ export function DiscoveryPage() {
       setMsg({ type: 'success', text: 'Discovery source saved.' });
     },
     onError: (err) => setMsg({ type: 'error', text: err.message || 'Failed to add source.' }),
+  });
+
+  const seedPresetsMutation = useMutation({
+    mutationFn: () => api.post('/sources/presets', {}),
+    onSuccess: (res) => {
+      queryClient.invalidateQueries({ queryKey: ['sources'] });
+      setMsg({
+        type: 'success',
+        text: `Added ${res.added ?? 0} starter public job crawler source(s). Click "Run Discovery Now" to crawl live positions.`,
+      });
+    },
+    onError: (err) => setMsg({ type: 'error', text: err.message || 'Could not seed starter feeds.' }),
   });
 
   const toggleSourceMutation = useMutation({
@@ -329,15 +393,19 @@ export function DiscoveryPage() {
 
         <button
           type="button"
-          onClick={() => runDiscoveryMutation.mutate(undefined)}
-          disabled={runDiscoveryMutation.isPending || sources.length === 0}
+          onClick={() =>
+            runDiscoveryMutation.mutate({
+              includeStarterPresets: missingStarterPlatforms.length > 0 && sources.length <= 1,
+            })
+          }
+          disabled={runDiscoveryMutation.isPending}
           className="btn-primary"
         >
           <RefreshCw
             className={`h-4 w-4 ${runDiscoveryMutation.isPending ? 'animate-spin' : ''}`}
           />
           <span>
-            {runDiscoveryMutation.isPending ? 'Scanning Sources...' : 'Run Discovery Now'}
+            {runDiscoveryMutation.isPending ? 'Crawling Public Feeds...' : 'Run Discovery Now'}
           </span>
         </button>
       </div>
@@ -355,7 +423,28 @@ export function DiscoveryPage() {
           ) : (
             <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
           )}
-          <span>{msg.text}</span>
+          <div className="space-y-2">
+            <span>{msg.text}</span>
+            {Array.isArray(lastCrawlSummary) && lastCrawlSummary.length > 0 && (
+              <div className="flex flex-wrap gap-1.5 text-[11px]">
+                {lastCrawlSummary.map((r, idx) => (
+                  <span
+                    key={`${r.sourceId || idx}`}
+                    className={`rounded px-2 py-0.5 font-medium ${
+                      r.status === 'success'
+                        ? 'bg-white/70 text-emerald-800 dark:bg-slate-900/60 dark:text-emerald-300'
+                        : 'bg-rose-100 text-rose-800 dark:bg-rose-900/40 dark:text-rose-200'
+                    }`}
+                  >
+                    {PLATFORM_LABELS[r.platform] || r.name}:{' '}
+                    {r.status === 'success'
+                      ? `${r.fetched} fetched (+${r.storedNew} new)`
+                      : r.error || 'failed'}
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
       )}
 
@@ -381,10 +470,15 @@ export function DiscoveryPage() {
           </h2>
           <div className="flex flex-wrap gap-3 text-xs text-slate-600 dark:text-slate-300">
             {[
+              { id: 'arbeitnow', label: 'Arbeitnow' },
+              { id: 'himalayas', label: 'Himalayas' },
+              { id: 'jobicy', label: 'Jobicy' },
+              { id: 'themuse', label: 'The Muse' },
+              { id: 'workingnomads', label: 'Working Nomads' },
               { id: 'remotive', label: 'Remotive' },
               { id: 'remoteok', label: 'RemoteOK' },
               { id: 'weworkremotely', label: 'WeWorkRemotely' },
-              { id: 'hn_hiring', label: 'HN Who Is Hiring' },
+              { id: 'hn_hiring', label: 'HN Hiring' },
             ].map((pf) => {
               const checked = quickForm.platforms.includes(pf.id);
               return (
@@ -531,28 +625,42 @@ export function DiscoveryPage() {
                         )}
                       </div>
 
-                      <button
-                        type="button"
-                        disabled={quickSaveMutation.isPending}
-                        onClick={() =>
-                          quickSaveMutation.mutate({
-                            company: job.company,
-                            title: job.title,
-                            link: job.link,
-                            source: job.platform,
-                            location: job.location,
-                            salaryRangeText: job.salaryRangeText || '',
-                            postedDate: job.postedDate || '',
-                            jdText: job.description || '',
-                            status: 'Saved',
-                            overrideDuplicate: true,
-                          })
-                        }
-                        className="btn-primary shrink-0 px-3 py-1.5 text-xs"
-                      >
-                        <BookmarkPlus className="h-3.5 w-3.5" />
-                        <span>Save to Tracker</span>
-                      </button>
+                      <div className="flex shrink-0 flex-wrap items-center gap-2">
+                        {safeLink && (
+                          <a
+                            href={job.link}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="btn-secondary px-3 py-1.5 text-xs"
+                          >
+                            <ExternalLink className="h-3.5 w-3.5" />
+                            <span>Open Listing</span>
+                          </a>
+                        )}
+
+                        <button
+                          type="button"
+                          disabled={quickSaveMutation.isPending}
+                          onClick={() =>
+                            quickSaveMutation.mutate({
+                              company: job.company,
+                              title: job.title,
+                              link: job.link,
+                              source: job.platform,
+                              location: job.location,
+                              salaryRangeText: job.salaryRangeText || '',
+                              postedDate: job.postedDate || '',
+                              jdText: job.description || '',
+                              status: 'Saved',
+                              overrideDuplicate: true,
+                            })
+                          }
+                          className="btn-primary shrink-0 px-3 py-1.5 text-xs"
+                        >
+                          <BookmarkPlus className="h-3.5 w-3.5" />
+                          <span>Save to Tracker</span>
+                        </button>
+                      </div>
                     </div>
                   );
                 })}
@@ -565,7 +673,7 @@ export function DiscoveryPage() {
       {/* Navigation Tabs */}
       <div className="flex flex-wrap gap-2 border-b border-slate-200 pb-3 dark:border-slate-800">
         {[
-          { id: 'inbox', label: `Jobs Inbox (${rawInboxJobs.length})` },
+          { id: 'inbox', label: `Jobs Inbox (${totalInboxCount})` },
           { id: 'sources', label: `Discovery Sources (${sources.length})` },
           { id: 'search', label: 'Safe Board Links & Quick Paste' },
         ].map((tab) => (
@@ -587,47 +695,112 @@ export function DiscoveryPage() {
       {/* TAB 1: JOBS INBOX */}
       {activeTab === 'inbox' && (
         <div className="space-y-4">
-          <div className="card flex flex-wrap items-center justify-between gap-3 p-4">
-            <div className="flex flex-wrap items-center gap-2">
-              {['new', 'saved', 'dismissed', 'all'].map((status) => (
-                <button
-                  key={status}
-                  type="button"
-                  onClick={() => setInboxFilter(status)}
-                  className={`rounded-md px-3 py-1.5 text-xs font-medium capitalize transition ${
-                    inboxFilter === status
-                      ? 'bg-brand-100 text-brand-800 dark:bg-brand-500/20 dark:text-brand-200'
-                      : 'text-slate-600 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800'
-                  }`}
-                >
-                  {status}
-                </button>
-              ))}
+          {missingStarterPlatforms.length > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-brand-200 bg-brand-50/70 px-4 py-2.5 text-xs text-brand-900 dark:border-brand-900/50 dark:bg-brand-950/30 dark:text-brand-200">
+              <span>
+                Want positions from more websites? Enable {missingStarterPlatforms.length} additional
+                open public job website(s) ({missingStarterPlatforms.map((p) => PLATFORM_LABELS[p] || p).join(', ')})
+                and crawl them now.
+              </span>
+              <button
+                type="button"
+                onClick={() => runDiscoveryMutation.mutate({ includeStarterPresets: true })}
+                disabled={runDiscoveryMutation.isPending}
+                className="btn-primary shrink-0 px-3 py-1.5 text-xs"
+              >
+                <RefreshCw
+                  className={`h-3.5 w-3.5 ${runDiscoveryMutation.isPending ? 'animate-spin' : ''}`}
+                />
+                <span>
+                  {runDiscoveryMutation.isPending
+                    ? 'Crawling All Websites...'
+                    : 'Enable All Websites & Crawl'}
+                </span>
+              </button>
+            </div>
+          )}
+
+          <div className="card space-y-3 p-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2">
+                {['new', 'saved', 'dismissed', 'all'].map((status) => (
+                  <button
+                    key={status}
+                    type="button"
+                    onClick={() => {
+                      setInboxFilter(status);
+                      setPlatformFilter('all');
+                    }}
+                    className={`rounded-md px-3 py-1.5 text-xs font-medium capitalize transition ${
+                      inboxFilter === status
+                        ? 'bg-brand-100 text-brand-800 dark:bg-brand-500/20 dark:text-brand-200'
+                        : 'text-slate-600 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    {status}
+                  </button>
+                ))}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-3">
+                <div className="relative">
+                  <Search className="pointer-events-none absolute left-2.5 top-2.5 h-4 w-4 text-slate-400" />
+                  <input
+                    type="text"
+                    value={searchText}
+                    onChange={(e) => setSearchText(e.target.value)}
+                    placeholder="Filter inbox..."
+                    className="input-field pl-8 text-xs sm:w-52"
+                  />
+                </div>
+                <label className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-400">
+                  <span>Min score:</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={100}
+                    value={minScoreFilter}
+                    onChange={(e) => setMinScoreFilter(Number(e.target.value) || 0)}
+                    className="input-field w-16 py-1 text-xs"
+                  />
+                </label>
+              </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-3">
-              <div className="relative">
-                <Search className="pointer-events-none absolute left-2.5 top-2.5 h-4 w-4 text-slate-400" />
-                <input
-                  type="text"
-                  value={searchText}
-                  onChange={(e) => setSearchText(e.target.value)}
-                  placeholder="Filter inbox..."
-                  className="input-field pl-8 text-xs sm:w-52"
-                />
+            {Object.keys(platformCounts).length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5 border-t border-slate-100 pt-2.5 dark:border-slate-800">
+                <span className="mr-1 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                  Website:
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setPlatformFilter('all')}
+                  className={`rounded-full px-2.5 py-1 text-[11px] font-medium transition ${
+                    platformFilter === 'all'
+                      ? 'bg-brand-600 text-white'
+                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700'
+                  }`}
+                >
+                  All Websites ({totalInboxCount})
+                </button>
+                {Object.entries(platformCounts)
+                  .sort((a, b) => b[1] - a[1])
+                  .map(([pf, cnt]) => (
+                    <button
+                      key={pf}
+                      type="button"
+                      onClick={() => setPlatformFilter(pf)}
+                      className={`rounded-full px-2.5 py-1 text-[11px] font-medium transition ${
+                        platformFilter === pf
+                          ? 'bg-brand-600 text-white'
+                          : 'bg-slate-100 text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700'
+                      }`}
+                    >
+                      {PLATFORM_LABELS[pf] || pf} ({cnt})
+                    </button>
+                  ))}
               </div>
-              <label className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-400">
-                <span>Min score:</span>
-                <input
-                  type="number"
-                  min={0}
-                  max={100}
-                  value={minScoreFilter}
-                  onChange={(e) => setMinScoreFilter(Number(e.target.value) || 0)}
-                  className="input-field w-16 py-1 text-xs"
-                />
-              </label>
-            </div>
+            )}
           </div>
 
           {loadingInbox ? (
@@ -776,6 +949,18 @@ export function DiscoveryPage() {
                         Discovered {new Date(job.discoveredAt).toLocaleString()}
                       </span>
                       <div className="flex flex-wrap items-center gap-2">
+                        {safeLink && (
+                          <a
+                            href={job.link}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="btn-secondary px-3 py-1.5 text-xs"
+                          >
+                            <ExternalLink className="h-3.5 w-3.5" />
+                            <span>Open Listing</span>
+                          </a>
+                        )}
+
                         {job.status !== 'saved' ? (
                           <button
                             type="button"
@@ -940,9 +1125,22 @@ export function DiscoveryPage() {
           </form>
 
           <div className="space-y-3 lg:col-span-7">
-            <h2 className="text-base font-semibold text-slate-900 dark:text-white">
-              Configured Sources
-            </h2>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-base font-semibold text-slate-900 dark:text-white">
+                Configured Sources
+              </h2>
+              <button
+                type="button"
+                onClick={() => seedPresetsMutation.mutate()}
+                disabled={seedPresetsMutation.isPending}
+                className="btn-secondary px-3 py-1.5 text-xs"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>
+                  {seedPresetsMutation.isPending ? 'Adding...' : 'Add Starter Public Crawlers'}
+                </span>
+              </button>
+            </div>
             {loadingSources ? (
               <div className="card p-6 text-sm text-slate-500">Loading sources...</div>
             ) : sources.length === 0 ? (

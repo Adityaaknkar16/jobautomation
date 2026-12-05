@@ -33,22 +33,91 @@ export const ALLOWED_DISCOVERY_HOSTS = [
   'weworkremotely.com',
   'www.weworkremotely.com',
   'hn.algolia.com',
+  'www.arbeitnow.com',
+  'arbeitnow.com',
+  'jobicy.com',
+  'www.jobicy.com',
+  'www.themuse.com',
+  'themuse.com',
+  'himalayas.app',
+  'www.himalayas.app',
+  'www.workingnomads.com',
+  'workingnomads.com',
 ];
+
+export const DEFAULT_STARTER_SOURCES = [
+  { name: 'Arbeitnow Public Job Board', platform: 'arbeitnow', companyIdentifier: '', schedule: 'daily' },
+  { name: 'Himalayas Remote Jobs', platform: 'himalayas', companyIdentifier: '', schedule: 'daily' },
+  { name: 'Jobicy Remote Jobs Feed', platform: 'jobicy', companyIdentifier: '', schedule: 'daily' },
+  { name: 'The Muse Engineering Jobs', platform: 'themuse', companyIdentifier: '', schedule: 'daily' },
+  { name: 'Working Nomads Remote Feed', platform: 'workingnomads', companyIdentifier: '', schedule: 'daily' },
+  { name: 'Remotive Remote Tech Feed', platform: 'remotive', companyIdentifier: '', schedule: 'daily' },
+  { name: 'WeWorkRemotely RSS', platform: 'weworkremotely', companyIdentifier: '', schedule: 'daily' },
+  { name: 'HN Who Is Hiring', platform: 'hn_hiring', companyIdentifier: '', schedule: 'daily' },
+];
+
+export const MAX_JOBS_PER_SOURCE_RUN = 50;
+
+export async function syncMissingStarterSources(userId) {
+  const existing = await Source.find({ userId }).lean();
+  const existingKeys = new Set(existing.map((s) => `${s.platform}:${s.companyIdentifier || ''}`));
+  const toCreate = DEFAULT_STARTER_SOURCES.filter(
+    (s) => !existingKeys.has(`${s.platform}:${s.companyIdentifier || ''}`)
+  ).map((s) => ({
+    userId,
+    ...s,
+    keywords: [],
+    locations: [],
+    enabled: true,
+  }));
+
+  if (toCreate.length > 0) {
+    await Source.insertMany(toCreate);
+  }
+  return toCreate.length;
+}
+
+export function normalizeCompanySlug(rawInput = '') {
+  const trimmed = String(rawInput || '').trim();
+  if (!trimmed) return '';
+  if (/^https?:\/\//i.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      const segments = parsed.pathname.split('/').filter(Boolean);
+      const ignore = new Set(['v1', 'boards', 'v0', 'postings', 'posting-api', 'job-board', 'api', 'widget', 'accounts', 'jobs']);
+      const meaningful = segments.find((s) => !ignore.has(s.toLowerCase()));
+      return (meaningful || segments[0] || '').trim();
+    } catch {
+      return trimmed;
+    }
+  }
+  return trimmed;
+}
 
 const ROBOTS_CACHE = new Map();
 const ROBOTS_CACHE_TTL_MS = 30 * 60 * 1000;
+
+function decodeNumericEntity(rawCodePoint, radix) {
+  const cp = Number.parseInt(rawCodePoint, radix);
+  if (!Number.isFinite(cp) || cp < 0x20 || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) {
+    return ' ';
+  }
+  return String.fromCodePoint(cp);
+}
 
 export function stripHtmlTags(raw = '') {
   return String(raw || '')
     .replace(/<script[\s\S]*?<\/script>/gi, ' ')
     .replace(/<style[\s\S]*?<\/style>/gi, ' ')
     .replace(/<[^>]+>/g, ' ')
-    .replace(/&amp;/gi, '&')
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => decodeNumericEntity(hex, 16))
+    .replace(/&#(\d+);/g, (_, dec) => decodeNumericEntity(dec, 10))
     .replace(/&lt;/gi, '<')
     .replace(/&gt;/gi, '>')
     .replace(/&quot;/gi, '"')
-    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&apos;/gi, "'")
     .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -287,32 +356,79 @@ export function parseRemotiveJobs(json) {
   }));
 }
 
-export function parseWeWorkRemotelyRss(xml = '') {
+function extractRssItems(xml = '') {
   const items = [];
   const itemMatches = String(xml || '').matchAll(/<item>([\s\S]*?)<\/item>/gi);
   for (const match of itemMatches) {
     const block = match[1];
     const readTag = (tag) => {
-      const m = block.match(new RegExp(`<${tag}[^>]*>(?:<!\\[CDATA\\[)?([\\s\\S]*?)(?:\\]\\]>)?<\\/${tag}>`, 'i'));
+      const m = block.match(
+        new RegExp(`<${tag}[^>]*>(?:<!\\[CDATA\\[)?([\\s\\S]*?)(?:\\]\\]>)?<\\/${tag}>`, 'i')
+      );
       return m ? m[1].trim() : '';
     };
-    const rawTitle = stripHtmlTags(readTag('title'));
-    const colonIdx = rawTitle.indexOf(':');
-    const company = colonIdx > 0 ? rawTitle.slice(0, colonIdx).trim() : 'WeWorkRemotely';
-    const title = colonIdx > 0 ? rawTitle.slice(colonIdx + 1).trim() : rawTitle;
-    const link = readTag('link');
-    const description = stripHtmlTags(readTag('description'));
-    const pubDate = readTag('pubDate');
+    items.push({
+      rawTitle: stripHtmlTags(readTag('title')),
+      link: stripHtmlTags(readTag('link')),
+      description: stripHtmlTags(readTag('description')),
+      pubDate: readTag('pubDate'),
+      companyTag: stripHtmlTags(readTag('company') || readTag('dc:creator')),
+      locationTag: stripHtmlTags(readTag('location') || readTag('region')),
+    });
+  }
+  return items;
+}
 
-    if (link && title) {
+export function parseRemotiveRss(xml = '') {
+  const items = [];
+  for (const row of extractRssItems(xml)) {
+    if (!row.link || !row.rawTitle) continue;
+    const colonIdx = row.rawTitle.indexOf(':');
+    const atMatch = row.rawTitle.match(/^(.+?)\s+at\s+([^|(-]+)$/i);
+    const descCompany = row.description.match(/\bCompany:\s*([^\n|•]{2,60})/i);
+
+    let company = row.companyTag || '';
+    let title = row.rawTitle;
+    if (!company && colonIdx > 0 && colonIdx < 45) {
+      company = row.rawTitle.slice(0, colonIdx).trim();
+      title = row.rawTitle.slice(colonIdx + 1).trim();
+    } else if (!company && atMatch) {
+      title = atMatch[1].trim();
+      company = atMatch[2].trim();
+    } else if (!company && descCompany) {
+      company = descCompany[1].trim();
+    }
+
+    items.push({
+      platform: 'remotive',
+      company: company || 'Remotive',
+      title: title || row.rawTitle,
+      link: row.link,
+      location: row.locationTag || 'Remote',
+      description: row.description,
+      postedDate: row.pubDate ? new Date(row.pubDate) : null,
+      salaryRangeText: '',
+    });
+  }
+  return items;
+}
+
+export function parseWeWorkRemotelyRss(xml = '') {
+  const items = [];
+  for (const row of extractRssItems(xml)) {
+    const colonIdx = row.rawTitle.indexOf(':');
+    const company = colonIdx > 0 ? row.rawTitle.slice(0, colonIdx).trim() : row.companyTag || 'WeWorkRemotely';
+    const title = colonIdx > 0 ? row.rawTitle.slice(colonIdx + 1).trim() : row.rawTitle;
+
+    if (row.link && title) {
       items.push({
         platform: 'weworkremotely',
         company,
         title,
-        link,
-        location: 'Remote',
-        description,
-        postedDate: pubDate ? new Date(pubDate) : null,
+        link: row.link,
+        location: row.locationTag || 'Remote',
+        description: row.description,
+        postedDate: row.pubDate ? new Date(row.pubDate) : null,
         salaryRangeText: '',
       });
     }
@@ -344,11 +460,110 @@ export function parseHnHiringComments(storyJson) {
   return results;
 }
 
+export function parseArbeitnowJobs(json) {
+  const list = Array.isArray(json?.data) ? json.data : [];
+  return list.map((j) => ({
+    platform: 'arbeitnow',
+    company: j.company_name || 'Arbeitnow Company',
+    title: j.title || 'Untitled Role',
+    link: j.url || '',
+    location: j.location || (j.remote ? 'Remote' : ''),
+    description: stripHtmlTags(j.description || ''),
+    postedDate: j.created_at ? new Date(Number(j.created_at) * 1000) : null,
+    salaryRangeText: '',
+  }));
+}
+
+export function parseJobicyJobs(json) {
+  const list = Array.isArray(json?.jobs) ? json.jobs : [];
+  return list.map((j) => ({
+    platform: 'jobicy',
+    company: j.companyName || 'Jobicy Company',
+    title: j.jobTitle || 'Untitled Role',
+    link: j.url || '',
+    location: j.jobGeo || 'Remote',
+    description: stripHtmlTags(j.jobDescription || j.jobExcerpt || ''),
+    postedDate: j.pubDate ? new Date(j.pubDate) : null,
+    salaryRangeText:
+      j.annualSalaryMin || j.annualSalaryMax
+        ? `${j.salaryCurrency || 'USD'} ${j.annualSalaryMin || '?'} - ${j.annualSalaryMax || '?'}`
+        : '',
+  }));
+}
+
+export function parseTheMuseJobs(json) {
+  const list = Array.isArray(json?.results) ? json.results : [];
+  return list.map((j) => ({
+    platform: 'themuse',
+    company: j.company?.name || 'The Muse Company',
+    title: j.name || 'Untitled Role',
+    link: j.refs?.landing_page || '',
+    location:
+      Array.isArray(j.locations) && j.locations.length > 0
+        ? j.locations.map((l) => l.name).filter(Boolean).join(', ')
+        : 'Remote / Flexible',
+    description: stripHtmlTags(j.contents || ''),
+    postedDate: j.publication_date ? new Date(j.publication_date) : null,
+    salaryRangeText: '',
+  }));
+}
+
+export function parseHimalayasJobs(json) {
+  const list = Array.isArray(json)
+    ? json
+    : Array.isArray(json?.jobs)
+      ? json.jobs
+      : [];
+  return list.map((j) => {
+    const locs = Array.isArray(j.locationRestrictions)
+      ? j.locationRestrictions
+          .map((loc) => (typeof loc === 'string' ? loc : loc?.name || loc?.alpha2 || ''))
+          .filter(Boolean)
+      : [];
+    const pubRaw = Number(j.pubDate);
+    const pubMs = Number.isFinite(pubRaw) && pubRaw > 0 ? (pubRaw < 1e12 ? pubRaw * 1000 : pubRaw) : 0;
+    const hasSalary = j.minSalary != null || j.maxSalary != null;
+    const salaryRangeText = hasSalary
+      ? `${j.currency || 'USD'} ${j.minSalary ?? '?'} - ${j.maxSalary ?? '?'}${j.salaryPeriod ? ` / ${j.salaryPeriod}` : ''}`
+      : '';
+
+    return {
+      platform: 'himalayas',
+      company: j.companyName || 'Himalayas Company',
+      title: j.title || 'Untitled Role',
+      link: j.applicationLink || j.guid || '',
+      location: locs.length > 0 ? locs.join(', ') : 'Worldwide Remote',
+      description: stripHtmlTags(j.description || j.excerpt || ''),
+      postedDate: pubMs > 0 ? new Date(pubMs) : null,
+      salaryRangeText,
+    };
+  });
+}
+
+export function parseWorkingNomadsJobs(json) {
+  const list = Array.isArray(json)
+    ? json
+    : Array.isArray(json?.jobs)
+      ? json.jobs
+      : [];
+  return list.map((j) => ({
+    platform: 'workingnomads',
+    company: j.company_name || j.company || 'Working Nomads Company',
+    title: j.title || j.job_title || 'Untitled Role',
+    link: j.apply_url || j.application_url || j.url || j.job_url || '',
+    location: j.location || j.region || 'Remote',
+    description: stripHtmlTags(j.description || ''),
+    postedDate: j.pub_date || j.date_posted ? new Date(j.pub_date || j.date_posted) : null,
+    salaryRangeText: '',
+  }));
+}
+
 /**
  * Fetch and normalize jobs for a single Source configuration.
  */
 export async function fetchJobsForSource(source, { fetchImpl = safeFetch, skipRobots = false } = {}) {
-  const slug = encodeURIComponent(String(source.companyIdentifier || '').trim());
+  const cleanSlug = normalizeCompanySlug(source.companyIdentifier || '');
+  const slug = encodeURIComponent(cleanSlug);
 
   switch (source.platform) {
     case 'greenhouse': {
@@ -389,11 +604,21 @@ export async function fetchJobsForSource(source, { fetchImpl = safeFetch, skipRo
     }
     case 'remotive': {
       const kw = source.keywords?.[0] ? `?search=${encodeURIComponent(source.keywords[0])}` : '';
-      const res = await fetchDiscoveryUrl(`https://remotive.com/api/remote-jobs${kw}`, {
+      const apiUrl = `https://remotive.com/api/remote-jobs${kw}`;
+      const canHitApi = skipRobots || (await checkRobotsAllowed(apiUrl, { fetchImpl }));
+      if (canHitApi) {
+        try {
+          const res = await fetchDiscoveryUrl(apiUrl, { fetchImpl, skipRobots: true });
+          return parseRemotiveJobs(JSON.parse(res.text));
+        } catch (err) {
+          if (err instanceof ApiError && err.code?.startsWith('SSRF_')) throw err;
+        }
+      }
+      const rssRes = await fetchDiscoveryUrl('https://remotive.com/remote-jobs/feed', {
         fetchImpl,
         skipRobots,
       });
-      return parseRemotiveJobs(JSON.parse(res.text));
+      return parseRemotiveRss(rssRes.text);
     }
     case 'weworkremotely': {
       const res = await fetchDiscoveryUrl('https://weworkremotely.com/remote-jobs.rss', {
@@ -417,6 +642,41 @@ export async function fetchJobsForSource(source, { fetchImpl = safeFetch, skipRo
         { fetchImpl, skipRobots }
       );
       return parseHnHiringComments(JSON.parse(itemRes.text));
+    }
+    case 'arbeitnow': {
+      const res = await fetchDiscoveryUrl('https://www.arbeitnow.com/api/job-board-api', {
+        fetchImpl,
+        skipRobots,
+      });
+      return parseArbeitnowJobs(JSON.parse(res.text));
+    }
+    case 'jobicy': {
+      const res = await fetchDiscoveryUrl('https://jobicy.com/api/v2/remote-jobs?count=50', {
+        fetchImpl,
+        skipRobots,
+      });
+      return parseJobicyJobs(JSON.parse(res.text));
+    }
+    case 'themuse': {
+      const res = await fetchDiscoveryUrl(
+        'https://www.themuse.com/api/public/jobs?category=Software%20Engineering&page=1',
+        { fetchImpl, skipRobots }
+      );
+      return parseTheMuseJobs(JSON.parse(res.text));
+    }
+    case 'himalayas': {
+      const res = await fetchDiscoveryUrl('https://himalayas.app/jobs/api?limit=50', {
+        fetchImpl,
+        skipRobots,
+      });
+      return parseHimalayasJobs(JSON.parse(res.text));
+    }
+    case 'workingnomads': {
+      const res = await fetchDiscoveryUrl('https://www.workingnomads.com/api/exposed_jobs/', {
+        fetchImpl,
+        skipRobots,
+      });
+      return parseWorkingNomadsJobs(JSON.parse(res.text));
     }
     default:
       throw ApiError.badRequest(`Unsupported discovery platform: ${source.platform}`);
@@ -511,7 +771,13 @@ export function filterDedupeAndScoreJobs({
     });
   }
 
-  processed.sort((a, b) => b.matchScore - a.matchScore);
+  processed.sort((a, b) => {
+    const scoreDiff = b.matchScore - a.matchScore;
+    if (scoreDiff !== 0) return scoreDiff;
+    const aTime = a.postedDate ? new Date(a.postedDate).getTime() : 0;
+    const bTime = b.postedDate ? new Date(b.postedDate).getTime() : 0;
+    return bTime - aTime;
+  });
   return processed;
 }
 
@@ -521,6 +787,7 @@ export function filterDedupeAndScoreJobs({
 export async function runDiscoveryForUser({
   userId,
   sourceIds = null,
+  includeStarterPresets = false,
   fetchImpl = safeFetch,
   delayMs = 300,
 }) {
@@ -528,7 +795,11 @@ export async function runDiscoveryForUser({
   if (!user) throw ApiError.notFound('User not found.');
   const dek = decryptDataKey(user.dataKeyCiphertext);
 
-  const [sourceDocs, profileDoc, masterDoc, dealbreakers] = await Promise.all([
+  if (includeStarterPresets && (!Array.isArray(sourceIds) || sourceIds.length === 0)) {
+    await syncMissingStarterSources(userId);
+  }
+
+  let [sourceDocs, profileDoc, masterDoc, dealbreakers] = await Promise.all([
     Source.find({
       userId,
       enabled: true,
@@ -538,6 +809,15 @@ export async function runDiscoveryForUser({
     Resume.findOne({ userId, isMaster: true }).lean(),
     DealbreakerConfig.findOne({ userId }).lean(),
   ]);
+
+  // Auto-provision default open public feeds on first "Run Discovery Now" click if user has zero sources
+  if (sourceDocs.length === 0 && (!Array.isArray(sourceIds) || sourceIds.length === 0)) {
+    const existingTotal = await Source.countDocuments({ userId });
+    if (existingTotal === 0) {
+      await syncMissingStarterSources(userId);
+      sourceDocs = await Source.find({ userId, enabled: true });
+    }
+  }
 
   const profile = decryptProfileDoc(profileDoc, dek) || {};
   const masterResume = decryptResumeDoc(masterDoc, dek);
@@ -562,8 +842,9 @@ export async function runDiscoveryForUser({
         dealbreakers: dealbreakers || {},
       });
 
+      const toStore = filtered.slice(0, MAX_JOBS_PER_SOURCE_RUN);
       let storedCount = 0;
-      for (const item of filtered) {
+      for (const item of toStore) {
         const encrypted = encryptDiscoveredJobFields(
           {
             link: item.link,
@@ -614,6 +895,7 @@ export async function runDiscoveryForUser({
       results.push({
         sourceId: String(source._id),
         name: source.name,
+        platform: source.platform,
         status: 'success',
         fetched: rawJobs.length,
         matched: filtered.length,
@@ -628,6 +910,7 @@ export async function runDiscoveryForUser({
       results.push({
         sourceId: String(source._id),
         name: source.name,
+        platform: source.platform,
         status: 'error',
         error: err.message,
       });
@@ -646,7 +929,17 @@ export async function quickSearchPublicJobs({
   userDek,
   keywords = [],
   locations = [],
-  platforms = ['remotive', 'remoteok', 'weworkremotely', 'hn_hiring'],
+  platforms = [
+    'arbeitnow',
+    'himalayas',
+    'jobicy',
+    'themuse',
+    'workingnomads',
+    'remotive',
+    'remoteok',
+    'weworkremotely',
+    'hn_hiring',
+  ],
   companySlug = '',
   atsPlatform = '',
   fetchImpl = safeFetch,
@@ -699,9 +992,63 @@ export async function quickSearchPublicJobs({
     masterResumeText: masterText,
     profile,
     dealbreakers: dealbreakers || {},
-  }).slice(0, 60);
+  });
 
-  return { jobs, sourceStatuses };
+  const groupedByPlatform = new Map();
+  for (const job of jobs) {
+    const key = job.platform || 'other';
+    if (!groupedByPlatform.has(key)) groupedByPlatform.set(key, []);
+    groupedByPlatform.get(key).push(job);
+  }
+
+  return {
+    jobs: balanceJobsAcrossPlatforms(Array.from(groupedByPlatform.values()), 60),
+    sourceStatuses,
+  };
+}
+
+/**
+ * Interleave discovered jobs across platforms within 10-point matchScore tiers
+ * so one high-volume feed (e.g. HN Hiring) never hides other websites when scores tie.
+ */
+export function balanceJobsAcrossPlatforms(platformBuckets = [], limit = 200) {
+  const tierMap = new Map();
+
+  for (const bucket of platformBuckets) {
+    if (!Array.isArray(bucket)) continue;
+    for (const job of bucket) {
+      if (!job) continue;
+      const tier = Math.floor(Math.max(0, Math.min(100, Number(job.matchScore || 0))) / 10);
+      if (!tierMap.has(tier)) tierMap.set(tier, new Map());
+      const byPlatform = tierMap.get(tier);
+      const pf = job.platform || 'other';
+      if (!byPlatform.has(pf)) byPlatform.set(pf, []);
+      byPlatform.get(pf).push(job);
+    }
+  }
+
+  const sortedTiers = Array.from(tierMap.keys()).sort((a, b) => b - a);
+  const merged = [];
+
+  for (const tier of sortedTiers) {
+    const queues = Array.from(tierMap.get(tier).values());
+    let index = 0;
+    while (merged.length < limit) {
+      let addedInPass = false;
+      for (const q of queues) {
+        if (index < q.length) {
+          merged.push(q[index]);
+          addedInPass = true;
+          if (merged.length >= limit) break;
+        }
+      }
+      if (!addedInPass) break;
+      index += 1;
+    }
+    if (merged.length >= limit) break;
+  }
+
+  return merged;
 }
 
 /**

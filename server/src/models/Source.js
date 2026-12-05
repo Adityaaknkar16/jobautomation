@@ -9,6 +9,11 @@ export const SOURCE_PLATFORMS = [
   'remotive',
   'weworkremotely',
   'hn_hiring',
+  'arbeitnow',
+  'jobicy',
+  'themuse',
+  'himalayas',
+  'workingnomads',
 ];
 
 const sourceSchema = new mongoose.Schema(

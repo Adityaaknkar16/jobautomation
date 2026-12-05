@@ -14,7 +14,12 @@ import {
   encryptHistoryNote,
   encryptJobFields,
 } from '../../services/fieldCrypto.js';
-import { quickSearchPublicJobs, runDiscoveryForUser } from '../../services/jobDiscovery.js';
+import {
+  balanceJobsAcrossPlatforms,
+  quickSearchPublicJobs,
+  runDiscoveryForUser,
+} from '../../services/jobDiscovery.js';
+import { SOURCE_PLATFORMS } from '../../models/Source.js';
 import { createPostingSnapshot } from '../../services/postingSnapshot.js';
 
 const router = express.Router();
@@ -25,18 +30,41 @@ const runSchema = z.object({
     .array(z.string().refine((v) => mongoose.isValidObjectId(v)))
     .max(50)
     .optional(),
+  includeStarterPresets: z.boolean().optional().default(false),
 });
 
 const quickSearchSchema = z.object({
   keywords: z.array(z.string().trim().min(1).max(80)).max(20).optional().default([]),
   locations: z.array(z.string().trim().min(1).max(80)).max(15).optional().default([]),
   platforms: z
-    .array(z.enum(['remoteok', 'remotive', 'weworkremotely', 'hn_hiring']))
-    .max(4)
+    .array(
+      z.enum([
+        'remoteok',
+        'remotive',
+        'weworkremotely',
+        'hn_hiring',
+        'arbeitnow',
+        'jobicy',
+        'themuse',
+        'himalayas',
+        'workingnomads',
+      ])
+    )
+    .max(9)
     .optional()
-    .default(['remotive', 'remoteok', 'weworkremotely', 'hn_hiring']),
+    .default([
+      'arbeitnow',
+      'himalayas',
+      'jobicy',
+      'themuse',
+      'workingnomads',
+      'remotive',
+      'remoteok',
+      'weworkremotely',
+      'hn_hiring',
+    ]),
   atsPlatform: z.union([z.literal(''), z.enum(['greenhouse', 'lever', 'ashby', 'workable'])]).optional().default(''),
-  companySlug: z.string().trim().max(120).optional().default(''),
+  companySlug: z.string().trim().max(200).optional().default(''),
 });
 
 const idParamSchema = z.object({
@@ -65,6 +93,7 @@ router.post(
     const results = await runDiscoveryForUser({
       userId: req.user.id,
       sourceIds: req.body.sourceIds,
+      includeStarterPresets: req.body.includeStarterPresets,
     });
     return sendSuccess(res, { results });
   })
@@ -74,6 +103,7 @@ router.get(
   '/inbox',
   asyncHandler(async (req, res) => {
     const statusParam = req.query.status;
+    const platformParam = String(req.query.platform || '').trim();
     const filter = { userId: req.user.id };
     if (!statusParam || statusParam === 'new') {
       filter.status = 'new';
@@ -81,13 +111,57 @@ router.get(
       filter.status = statusParam;
     }
 
-    const docs = await DiscoveredJob.find(filter)
-      .sort({ matchScore: -1, discoveredAt: -1 })
-      .limit(200)
-      .lean();
+    const aggMatch = {
+      ...filter,
+      userId: mongoose.isValidObjectId(req.user.id)
+        ? new mongoose.Types.ObjectId(String(req.user.id))
+        : req.user.id,
+    };
+
+    const rawCounts = await DiscoveredJob.aggregate([
+      { $match: aggMatch },
+      { $group: { _id: '$platform', count: { $sum: 1 } } },
+    ]);
+
+    const platformCounts = {};
+    let totalCount = 0;
+    for (const row of rawCounts) {
+      if (row?._id) {
+        platformCounts[row._id] = row.count;
+        totalCount += row.count;
+      }
+    }
+
+    const activePlatform =
+      platformParam && platformParam !== 'all' && SOURCE_PLATFORMS.includes(platformParam)
+        ? platformParam
+        : '';
+
+    let docs;
+    if (activePlatform || Object.keys(platformCounts).length <= 1) {
+      docs = await DiscoveredJob.find({
+        ...filter,
+        ...(activePlatform ? { platform: activePlatform } : {}),
+      })
+        .sort({ matchScore: -1, discoveredAt: -1 })
+        .limit(200)
+        .lean();
+    } else {
+      const platformsPresent = Object.keys(platformCounts);
+      const perPlatformQuota = Math.max(25, Math.ceil(200 / platformsPresent.length));
+      const buckets = await Promise.all(
+        platformsPresent.map((pf) =>
+          DiscoveredJob.find({ ...filter, platform: pf })
+            .sort({ matchScore: -1, discoveredAt: -1 })
+            .limit(perPlatformQuota)
+            .lean()
+        )
+      );
+      docs = balanceJobsAcrossPlatforms(buckets, 200);
+    }
 
     const jobs = docs.map((d) => decryptDiscoveredJobDoc(d, req.userDek));
-    return sendSuccess(res, { jobs });
+    return sendSuccess(res, { jobs, platformCounts, totalCount });
   })
 );
 

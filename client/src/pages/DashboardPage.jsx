@@ -1,15 +1,29 @@
-import { useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import {
   AlertCircle,
   ArrowRight,
+  BookmarkPlus,
   CalendarClock,
   CheckCircle2,
+  ExternalLink,
+  Radar,
+  RefreshCw,
   Send,
   TrendingUp,
   Users,
 } from 'lucide-react';
 import { api } from '../lib/api.js';
+
+function isSafeHttpUrl(url) {
+  if (!url) return false;
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
 
 const STATUS_BADGE_STYLES = {
   Saved: 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300',
@@ -20,10 +34,35 @@ const STATUS_BADGE_STYLES = {
 };
 
 export function DashboardPage() {
+  const queryClient = useQueryClient();
+
   const { data, isLoading, error } = useQuery({
     queryKey: ['jobs', 'dashboard'],
     queryFn: () => api.get('/jobs/dashboard'),
   });
+
+  const { data: inboxData, isLoading: loadingInbox } = useQuery({
+    queryKey: ['discover', 'inbox', 'new'],
+    queryFn: () => api.get('/discover/inbox?status=new'),
+  });
+
+  const crawlMutation = useMutation({
+    mutationFn: () => api.post('/discover/run', { includeStarterPresets: true }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['discover', 'inbox'] });
+      queryClient.invalidateQueries({ queryKey: ['sources'] });
+    },
+  });
+
+  const saveInboxMutation = useMutation({
+    mutationFn: (id) => api.post(`/discover/inbox/${id}/save`, {}),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['discover', 'inbox'] });
+      queryClient.invalidateQueries({ queryKey: ['jobs'] });
+    },
+  });
+
+  const inboxJobs = inboxData?.jobs || [];
 
   if (isLoading) {
     return <div className="text-sm text-slate-500 dark:text-slate-400">Loading dashboard...</div>;
@@ -59,11 +98,58 @@ export function DashboardPage() {
             Track weekly application momentum, interview conversion, and overdue follow-ups.
           </p>
         </div>
-        <Link to="/tracker" className="btn-primary">
-          <span>Open Job Tracker</span>
-          <ArrowRight className="h-4 w-4" />
-        </Link>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => crawlMutation.mutate()}
+            disabled={crawlMutation.isPending}
+            className="btn-secondary"
+          >
+            <RefreshCw className={`h-4 w-4 ${crawlMutation.isPending ? 'animate-spin' : ''}`} />
+            <span>{crawlMutation.isPending ? 'Crawling Jobs...' : 'Crawl Public Jobs'}</span>
+          </button>
+          <Link to="/tracker" className="btn-primary">
+            <span>Open Job Tracker</span>
+            <ArrowRight className="h-4 w-4" />
+          </Link>
+        </div>
       </div>
+
+      {crawlMutation.isError && (
+        <div className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs text-rose-700 dark:border-rose-900/50 dark:bg-rose-950/30 dark:text-rose-200">
+          Crawl failed: {crawlMutation.error?.message || 'Check backend server & network connection.'}
+        </div>
+      )}
+
+      {crawlMutation.isSuccess && (
+        <div className="space-y-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs text-emerald-700 dark:border-emerald-900/50 dark:bg-emerald-950/30 dark:text-emerald-200">
+          <p>
+            Public job crawl complete across {crawlMutation.data?.results?.length || 0} feed(s) —
+            added{' '}
+            {(crawlMutation.data?.results || []).reduce((acc, r) => acc + (r.storedNew || 0), 0)}{' '}
+            new job(s) to Inbox.
+          </p>
+          {Array.isArray(crawlMutation.data?.results) && crawlMutation.data.results.length > 0 && (
+            <div className="flex flex-wrap gap-1.5 text-[11px]">
+              {crawlMutation.data.results.map((r, idx) => (
+                <span
+                  key={r.sourceId || idx}
+                  className={`rounded px-2 py-0.5 font-medium ${
+                    r.status === 'success'
+                      ? 'bg-white/70 text-emerald-800 dark:bg-slate-900/60 dark:text-emerald-300'
+                      : 'bg-rose-100 text-rose-800 dark:bg-rose-900/40 dark:text-rose-200'
+                  }`}
+                >
+                  {r.platform || r.name}:{' '}
+                  {r.status === 'success'
+                    ? `${r.fetched} fetched (+${r.storedNew} new)`
+                    : r.error || 'failed'}
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* KPI Cards */}
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
@@ -263,6 +349,113 @@ export function DashboardPage() {
             </div>
           )}
         </div>
+      </div>
+
+      {/* Top Discovered Jobs Feed Right on Dashboard */}
+      <div className="card p-5">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Radar className="h-5 w-5 text-brand-600" />
+            <div>
+              <h2 className="text-base font-semibold text-slate-900 dark:text-white">
+                Discovered Job Positions ({inboxJobs.length})
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Top matches crawled from public job feeds &amp; ATS boards ranked against your resume.
+              </p>
+            </div>
+          </div>
+          <Link
+            to="/discover"
+            className="inline-flex items-center gap-1 text-xs font-semibold text-brand-600 hover:underline dark:text-brand-400"
+          >
+            <span>Open Full Discovery Hub</span>
+            <ArrowRight className="h-3.5 w-3.5" />
+          </Link>
+        </div>
+
+        {loadingInbox ? (
+          <p className="text-sm text-slate-500 dark:text-slate-400">Loading discovered positions...</p>
+        ) : inboxJobs.length === 0 ? (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-dashed border-slate-200 p-4 dark:border-slate-800">
+            <p className="text-sm text-slate-600 dark:text-slate-400">
+              No discovered job positions in your Inbox yet. Click <strong>Crawl Public Jobs</strong>{' '}
+              to fetch live postings automatically.
+            </p>
+            <button
+              type="button"
+              onClick={() => crawlMutation.mutate()}
+              disabled={crawlMutation.isPending}
+              className="btn-primary text-xs"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${crawlMutation.isPending ? 'animate-spin' : ''}`} />
+              <span>{crawlMutation.isPending ? 'Crawling...' : 'Crawl Jobs Now'}</span>
+            </button>
+          </div>
+        ) : (
+          <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
+            {inboxJobs.slice(0, 6).map((job) => (
+              <div
+                key={job._id}
+                className="flex flex-col justify-between gap-3 rounded-lg border border-slate-200 p-3.5 text-xs dark:border-slate-800"
+              >
+                <div className="space-y-1">
+                  <div className="flex items-start justify-between gap-2">
+                    {isSafeHttpUrl(job.link) ? (
+                      <a
+                        href={job.link}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 font-semibold text-slate-900 hover:text-brand-600 dark:text-white dark:hover:text-brand-400"
+                      >
+                        <span className="line-clamp-1">{job.title}</span>
+                        <ExternalLink className="h-3 w-3 shrink-0" />
+                      </a>
+                    ) : (
+                      <span className="font-semibold text-slate-900 dark:text-white line-clamp-1">
+                        {job.title}
+                      </span>
+                    )}
+                    <span className="shrink-0 rounded bg-brand-50 px-1.5 py-0.5 text-[10px] font-bold text-brand-700 dark:bg-brand-500/15 dark:text-brand-300">
+                      {job.matchScore ?? 0}%
+                    </span>
+                  </div>
+                  <p className="text-slate-600 dark:text-slate-300">
+                    {job.company}
+                    {job.location ? ` • ${job.location}` : ''}
+                  </p>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Source: {job.platform} · Verdict: <strong>{job.verdict || 'Maybe'}</strong>
+                  </p>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  {isSafeHttpUrl(job.link) && (
+                    <a
+                      href={job.link}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="btn-secondary flex-1 py-1.5 text-xs"
+                    >
+                      <ExternalLink className="h-3.5 w-3.5" />
+                      <span>Open Listing</span>
+                    </a>
+                  )}
+
+                  <button
+                    type="button"
+                    disabled={saveInboxMutation.isPending}
+                    onClick={() => saveInboxMutation.mutate(job._id)}
+                    className="btn-secondary flex-1 py-1.5 text-xs"
+                  >
+                    <BookmarkPlus className="h-3.5 w-3.5 text-brand-600" />
+                    <span>Save to Tracker</span>
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
     </div>
   );

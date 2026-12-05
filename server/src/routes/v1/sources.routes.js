@@ -7,7 +7,11 @@ import { requireAuth } from '../../middleware/auth.js';
 import { validate } from '../../middleware/validate.js';
 import { ApiError } from '../../utils/apiError.js';
 import { asyncHandler, sendSuccess } from '../../utils/apiResponse.js';
-import { buildJobBoardSearchLinks } from '../../services/jobDiscovery.js';
+import {
+  buildJobBoardSearchLinks,
+  normalizeCompanySlug,
+  syncMissingStarterSources,
+} from '../../services/jobDiscovery.js';
 
 const router = express.Router();
 router.use(requireAuth);
@@ -50,11 +54,21 @@ router.get(
 );
 
 router.post(
+  '/presets',
+  asyncHandler(async (req, res) => {
+    const added = await syncMissingStarterSources(req.user.id);
+    const sources = await Source.find({ userId: req.user.id }).sort({ updatedAt: -1 }).lean();
+    return sendSuccess(res, { added, sources }, 201);
+  })
+);
+
+router.post(
   '/',
   validate({ body: sourceBodySchema }),
   asyncHandler(async (req, res) => {
+    const cleanedSlug = normalizeCompanySlug(req.body.companyIdentifier || '');
     const needsSlug = ['greenhouse', 'lever', 'ashby', 'workable'].includes(req.body.platform);
-    if (needsSlug && !req.body.companyIdentifier) {
+    if (needsSlug && !cleanedSlug) {
       throw ApiError.badRequest(
         `Company board identifier / slug is required for ${req.body.platform}.`
       );
@@ -63,6 +77,7 @@ router.post(
     const source = await Source.create({
       userId: req.user.id,
       ...req.body,
+      companyIdentifier: cleanedSlug,
     });
     return sendSuccess(res, { source }, 201);
   })
