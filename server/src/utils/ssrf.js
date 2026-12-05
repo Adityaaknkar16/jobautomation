@@ -139,24 +139,47 @@ export async function safeFetch(
     allowedHosts = [],
     timeoutMs = 10000,
     maxBytes = 2 * 1024 * 1024,
+    maxRedirects = 0,
     headers = {},
     method = 'GET',
     body = undefined,
     dnsLookup = dns.lookup,
   } = {}
 ) {
-  await validateOutboundUrl(urlString, { allowedHosts, dnsLookup });
+  let currentUrl = urlString;
+  let currentHeaders = { ...headers };
+  let response = null;
 
-  const response = await fetch(urlString, {
-    method,
-    headers,
-    body,
-    redirect: 'manual',
-    signal: AbortSignal.timeout(timeoutMs),
-  });
+  for (let hop = 0; hop <= maxRedirects; hop += 1) {
+    const parsedCurrent = await validateOutboundUrl(currentUrl, { allowedHosts, dnsLookup });
 
-  if (response.status >= 300 && response.status < 400) {
-    throw ApiError.forbidden('Redirects are disabled on protected outbound fetches.', 'SSRF_REDIRECT_BLOCKED');
+    response = await fetch(currentUrl, {
+      method,
+      headers: currentHeaders,
+      body,
+      redirect: 'manual',
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+
+    if (response.status >= 300 && response.status < 400) {
+      const location = response.headers.get('location');
+      await response.body?.cancel?.().catch?.(() => {});
+      if (!location || hop >= maxRedirects) {
+        throw ApiError.forbidden('Redirects are disabled on protected outbound fetches.', 'SSRF_REDIRECT_BLOCKED');
+      }
+      const nextUrl = new URL(location, currentUrl).toString();
+      const parsedNext = await validateOutboundUrl(nextUrl, { allowedHosts, dnsLookup });
+      if (parsedNext.hostname !== parsedCurrent.hostname) {
+        delete currentHeaders.Authorization;
+        delete currentHeaders.authorization;
+        delete currentHeaders.Cookie;
+        delete currentHeaders.cookie;
+      }
+      currentUrl = nextUrl;
+      continue;
+    }
+
+    break;
   }
 
   const contentLength = Number(response.headers.get('content-length') || 0);

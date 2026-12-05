@@ -70,6 +70,16 @@ export function DiscoveryPage() {
   const [expandedJobId, setExpandedJobId] = useState(null);
   const [msg, setMsg] = useState({ type: '', text: '' });
 
+  // Instant Live Public Job Search
+  const [quickForm, setQuickForm] = useState({
+    keywordsText: 'react, node',
+    locationsText: '',
+    platforms: ['remotive', 'remoteok', 'weworkremotely', 'hn_hiring'],
+    atsPlatform: '',
+    companySlug: '',
+  });
+  const [liveResults, setLiveResults] = useState(null);
+
   // Source creation form
   const [sourceForm, setSourceForm] = useState({
     name: '',
@@ -140,8 +150,10 @@ export function DiscoveryPage() {
       queryClient.invalidateQueries({ queryKey: ['discover', 'inbox'] });
       const results = res.results || [];
       const created = results.reduce((acc, r) => acc + (r.storedNew || 0), 0);
+      const fetchedTotal = results.reduce((acc, r) => acc + (r.fetched || 0), 0);
+      const matchedTotal = results.reduce((acc, r) => acc + (r.matched || 0), 0);
       const errors = results.filter((r) => r.status === 'error');
-      if (errors.length > 0 && created === 0) {
+      if (errors.length > 0 && created === 0 && fetchedTotal === 0) {
         setMsg({
           type: 'error',
           text: `Discovery finished with errors (${errors[0].error || 'fetch failed'}).`,
@@ -149,11 +161,30 @@ export function DiscoveryPage() {
       } else {
         setMsg({
           type: 'success',
-          text: `Discovery complete across ${results.length} source(s): ${created} new job(s) added to Inbox.`,
+          text: `Discovery complete across ${results.length} source(s): fetched ${fetchedTotal}, matched ${matchedTotal}, added ${created} new to Inbox.`,
         });
       }
     },
     onError: (err) => setMsg({ type: 'error', text: err.message || 'Discovery run failed.' }),
+  });
+
+  const quickSearchMutation = useMutation({
+    mutationFn: (payload) => api.post('/discover/quick-search', payload),
+    onSuccess: (res) => {
+      setLiveResults(res);
+      const okCount = (res.sourceStatuses || []).filter((s) => s.status === 'ok').length;
+      const errStatuses = (res.sourceStatuses || []).filter((s) => s.status === 'error');
+      setMsg({
+        type: res.jobs?.length > 0 || okCount > 0 ? 'success' : 'error',
+        text:
+          res.jobs?.length > 0
+            ? `Found ${res.jobs.length} live matching job(s) across ${okCount} public source(s).`
+            : errStatuses.length > 0 && okCount === 0
+              ? `Live search could not reach public feeds (${errStatuses[0].error}).`
+              : `Searched ${okCount} public feed(s) — 0 matches for your current keywords/location. Try broader keywords.`,
+      });
+    },
+    onError: (err) => setMsg({ type: 'error', text: err.message || 'Quick search failed.' }),
   });
 
   const createSourceMutation = useMutation({
@@ -327,6 +358,209 @@ export function DiscoveryPage() {
           <span>{msg.text}</span>
         </div>
       )}
+
+      {/* Instant Live Public Search Bar */}
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          setMsg({ type: '', text: '' });
+          quickSearchMutation.mutate({
+            keywords: splitCsv(quickForm.keywordsText),
+            locations: splitCsv(quickForm.locationsText),
+            platforms: quickForm.platforms,
+            atsPlatform: quickForm.atsPlatform,
+            companySlug: quickForm.companySlug.trim(),
+          });
+        }}
+        className="card space-y-3 p-4"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-white">
+            <Search className="h-4 w-4 text-brand-600" />
+            <span>Quick Live Search (Open Public Job Feeds)</span>
+          </h2>
+          <div className="flex flex-wrap gap-3 text-xs text-slate-600 dark:text-slate-300">
+            {[
+              { id: 'remotive', label: 'Remotive' },
+              { id: 'remoteok', label: 'RemoteOK' },
+              { id: 'weworkremotely', label: 'WeWorkRemotely' },
+              { id: 'hn_hiring', label: 'HN Who Is Hiring' },
+            ].map((pf) => {
+              const checked = quickForm.platforms.includes(pf.id);
+              return (
+                <label key={pf.id} className="flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    onChange={(e) =>
+                      setQuickForm((p) => ({
+                        ...p,
+                        platforms: e.target.checked
+                          ? [...p.platforms, pf.id]
+                          : p.platforms.filter((x) => x !== pf.id),
+                      }))
+                    }
+                    className="h-3.5 w-3.5 rounded border-slate-300 text-brand-600 focus:ring-brand-500"
+                  />
+                  <span>{pf.label}</span>
+                </label>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="grid gap-2.5 sm:grid-cols-12">
+          <input
+            type="text"
+            value={quickForm.keywordsText}
+            onChange={(e) => setQuickForm((p) => ({ ...p, keywordsText: e.target.value }))}
+            placeholder="Keywords (comma-separated, e.g. react, node, python)"
+            className="input-field sm:col-span-4"
+          />
+          <input
+            type="text"
+            value={quickForm.locationsText}
+            onChange={(e) => setQuickForm((p) => ({ ...p, locationsText: e.target.value }))}
+            placeholder="Locations (optional, e.g. remote, india)"
+            className="input-field sm:col-span-3"
+          />
+          <select
+            value={quickForm.atsPlatform}
+            onChange={(e) => setQuickForm((p) => ({ ...p, atsPlatform: e.target.value }))}
+            className="input-field sm:col-span-2"
+          >
+            <option value="">+ Optional ATS</option>
+            <option value="greenhouse">Greenhouse</option>
+            <option value="lever">Lever</option>
+            <option value="ashby">Ashby</option>
+            <option value="workable">Workable</option>
+          </select>
+          <input
+            type="text"
+            value={quickForm.companySlug}
+            onChange={(e) => setQuickForm((p) => ({ ...p, companySlug: e.target.value }))}
+            placeholder="Company slug (e.g. stripe)"
+            disabled={!quickForm.atsPlatform}
+            className="input-field sm:col-span-2"
+          />
+          <button
+            type="submit"
+            disabled={
+              quickSearchMutation.isPending ||
+              (quickForm.platforms.length === 0 && !(quickForm.atsPlatform && quickForm.companySlug.trim()))
+            }
+            className="btn-primary sm:col-span-1"
+          >
+            {quickSearchMutation.isPending ? '...' : 'Search'}
+          </button>
+        </div>
+
+        {liveResults && (
+          <div className="space-y-2 border-t border-slate-200 pt-3 dark:border-slate-800">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex flex-wrap gap-2">
+                {(liveResults.sourceStatuses || []).map((st, idx) => (
+                  <span
+                    key={idx}
+                    className={`rounded px-2 py-0.5 font-medium ${
+                      st.status === 'ok'
+                        ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300'
+                        : 'bg-rose-50 text-rose-700 dark:bg-rose-950/40 dark:text-rose-300'
+                    }`}
+                  >
+                    {st.platform}: {st.status === 'ok' ? `${st.fetchedCount} fetched` : st.error}
+                  </span>
+                ))}
+              </div>
+              <button
+                type="button"
+                onClick={() => setLiveResults(null)}
+                className="text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
+              >
+                Clear live results
+              </button>
+            </div>
+
+            {liveResults.jobs?.length > 0 && (
+              <div className="max-h-96 space-y-2.5 overflow-y-auto pr-1">
+                {liveResults.jobs.map((job, idx) => {
+                  const safeLink = isSafeHttpUrl(job.link);
+                  const verdictStyle =
+                    VERDICT_BADGE_STYLES[job.verdict] || VERDICT_BADGE_STYLES.Maybe;
+                  return (
+                    <div
+                      key={`${job.canonicalUrlHash || idx}`}
+                      className="flex flex-wrap items-start justify-between gap-3 rounded-lg border border-slate-200 p-3 text-xs dark:border-slate-800"
+                    >
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          {safeLink ? (
+                            <a
+                              href={job.link}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 font-semibold text-slate-900 hover:text-brand-600 dark:text-white dark:hover:text-brand-400"
+                            >
+                              <span>{job.title}</span>
+                              <ExternalLink className="h-3 w-3 shrink-0" />
+                            </a>
+                          ) : (
+                            <span className="font-semibold text-slate-900 dark:text-white">
+                              {job.title}
+                            </span>
+                          )}
+                          <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] uppercase text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                            {job.platform}
+                          </span>
+                          <span className="rounded bg-slate-100 px-1.5 py-0.5 font-semibold text-slate-800 dark:bg-slate-800 dark:text-slate-200">
+                            {job.matchScore ?? 0}% match
+                          </span>
+                          <span className={`rounded border px-1.5 py-0.5 font-semibold ${verdictStyle}`}>
+                            Apply: {job.verdict || 'Maybe'}
+                          </span>
+                        </div>
+                        <p className="text-slate-600 dark:text-slate-400">
+                          {job.company}
+                          {job.location ? ` • ${job.location}` : ''}
+                          {job.salaryRangeText ? ` • ${job.salaryRangeText}` : ''}
+                        </p>
+                        {job.qualityFlags?.length > 0 && (
+                          <p className="text-amber-700 dark:text-amber-300">
+                            Flags: {job.qualityFlags.map((f) => f.label).join(', ')}
+                          </p>
+                        )}
+                      </div>
+
+                      <button
+                        type="button"
+                        disabled={quickSaveMutation.isPending}
+                        onClick={() =>
+                          quickSaveMutation.mutate({
+                            company: job.company,
+                            title: job.title,
+                            link: job.link,
+                            source: job.platform,
+                            location: job.location,
+                            salaryRangeText: job.salaryRangeText || '',
+                            postedDate: job.postedDate || '',
+                            jdText: job.description || '',
+                            status: 'Saved',
+                            overrideDuplicate: true,
+                          })
+                        }
+                        className="btn-primary shrink-0 px-3 py-1.5 text-xs"
+                      >
+                        <BookmarkPlus className="h-3.5 w-3.5" />
+                        <span>Save to Tracker</span>
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+      </form>
 
       {/* Navigation Tabs */}
       <div className="flex flex-wrap gap-2 border-b border-slate-200 pb-3 dark:border-slate-800">

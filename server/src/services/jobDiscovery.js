@@ -27,8 +27,11 @@ export const ALLOWED_DISCOVERY_HOSTS = [
   'api.ashbyhq.com',
   'apply.workable.com',
   'remoteok.com',
+  'www.remoteok.com',
   'remotive.com',
+  'www.remotive.com',
   'weworkremotely.com',
+  'www.weworkremotely.com',
   'hn.algolia.com',
 ];
 
@@ -123,6 +126,7 @@ export async function checkRobotsAllowed(urlString, { fetchImpl = safeFetch } = 
         allowedHosts: ALLOWED_DISCOVERY_HOSTS,
         timeoutMs: 5000,
         maxBytes: 256 * 1024,
+        maxRedirects: 2,
         headers: { 'User-Agent': 'JobPilot/1.0 (+personal-job-search)' },
       });
       robotsTxt = res.ok ? res.text : '';
@@ -157,8 +161,9 @@ export async function fetchDiscoveryUrl(
     try {
       const res = await fetchImpl(urlString, {
         allowedHosts: ALLOWED_DISCOVERY_HOSTS,
-        timeoutMs: 12000,
-        maxBytes: 4 * 1024 * 1024,
+        timeoutMs: 18000,
+        maxBytes: 12 * 1024 * 1024,
+        maxRedirects: 2,
         headers: {
           Accept: 'application/json, application/rss+xml, application/xml, text/xml',
           'User-Agent': 'JobPilot/1.0 (+personal-job-search)',
@@ -633,17 +638,85 @@ export async function runDiscoveryForUser({
 }
 
 /**
+ * Perform an immediate live search across selected public job boards without requiring saved Sources.
+ * Evaluates robots.txt, SSRF rules, keywords, location, Master Resume match, verdict, and quality flags.
+ */
+export async function quickSearchPublicJobs({
+  userId,
+  userDek,
+  keywords = [],
+  locations = [],
+  platforms = ['remotive', 'remoteok', 'weworkremotely', 'hn_hiring'],
+  companySlug = '',
+  atsPlatform = '',
+  fetchImpl = safeFetch,
+}) {
+  const [profileDoc, masterDoc, dealbreakers] = await Promise.all([
+    Profile.findOne({ userId }).lean(),
+    Resume.findOne({ userId, isMaster: true }).lean(),
+    DealbreakerConfig.findOne({ userId }).lean(),
+  ]);
+
+  const profile = decryptProfileDoc(profileDoc, userDek) || {};
+  const masterResume = decryptResumeDoc(masterDoc, userDek);
+  const masterText = masterResume?.rawText || '';
+
+  const targets = platforms.map((platform) => ({ platform, companyIdentifier: '', keywords }));
+  if (companySlug && ['greenhouse', 'lever', 'ashby', 'workable'].includes(atsPlatform)) {
+    targets.unshift({
+      platform: atsPlatform,
+      companyIdentifier: companySlug,
+      keywords,
+    });
+  }
+
+  const allRaw = [];
+  const sourceStatuses = [];
+
+  for (const target of targets) {
+    try {
+      const fetched = await fetchJobsForSource(target, { fetchImpl });
+      allRaw.push(...fetched);
+      sourceStatuses.push({
+        platform: target.platform,
+        status: 'ok',
+        fetchedCount: fetched.length,
+      });
+    } catch (err) {
+      sourceStatuses.push({
+        platform: target.platform,
+        status: 'error',
+        fetchedCount: 0,
+        error: err.message || 'Fetch failed',
+      });
+    }
+  }
+
+  const jobs = filterDedupeAndScoreJobs({
+    rawJobs: allRaw,
+    keywords,
+    locations,
+    masterResumeText: masterText,
+    profile,
+    dealbreakers: dealbreakers || {},
+  }).slice(0, 60);
+
+  return { jobs, sourceStatuses };
+}
+
+/**
  * Generate safe search URLs for platforms whose ToS forbid automated scraping.
  * Links open in a new tab for manual browsing; JobPilot never scrapes these sites.
  */
 export function buildJobBoardSearchLinks({ role = '', city = '' }) {
-  const qRole = encodeURIComponent(String(role || '').trim() || 'Software Engineer');
-  const qCity = encodeURIComponent(String(city || '').trim());
-  const qCombined = encodeURIComponent(
-    [String(role || '').trim() || 'Software Engineer', String(city || '').trim()]
-      .filter(Boolean)
-      .join(' ')
-  );
+  const cleanRole = String(role || '').trim() || 'Software Engineer';
+  const cleanCity = String(city || '').trim();
+  const qRole = encodeURIComponent(cleanRole);
+  const qCity = encodeURIComponent(cleanCity);
+  const naukriCitySlug = cleanCity
+    ? encodeURIComponent(cleanCity.toLowerCase().replace(/\s+/g, '-'))
+    : 'india';
+  const qCombined = encodeURIComponent([cleanRole, cleanCity].filter(Boolean).join(' '));
 
   return [
     {
@@ -654,7 +727,7 @@ export function buildJobBoardSearchLinks({ role = '', city = '' }) {
     {
       platform: 'Naukri',
       note: 'Opens recent role/city search in new tab',
-      url: `https://www.naukri.com/jobs-in-${qCity || 'india'}?k=${qRole}&jobAge=1`,
+      url: `https://www.naukri.com/jobs-in-${naukriCitySlug}?k=${qRole}&jobAge=1`,
     },
     {
       platform: 'Indeed',
@@ -669,7 +742,7 @@ export function buildJobBoardSearchLinks({ role = '', city = '' }) {
     {
       platform: 'X / Twitter',
       note: 'Opens hiring posts search in new tab',
-      url: `https://x.com/search?q=${encodeURIComponent(`${role || 'hiring software engineer'} ${city || ''} hiring`.trim())}&f=live`,
+      url: `https://x.com/search?q=${encodeURIComponent(`${cleanRole} ${cleanCity} hiring`.trim())}&f=live`,
     },
   ];
 }

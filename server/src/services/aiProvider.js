@@ -11,8 +11,8 @@ import {
 } from './spendingMeter.js';
 
 export const DEFAULT_MODELS = {
-  openrouter: 'openai/gpt-4o-mini',
-  gemini: 'gemini-2.5-flash',
+  openrouter: process.env.OPENROUTER_DEFAULT_MODEL || 'google/gemma-4-26b-a4b-it',
+  gemini: process.env.GEMINI_DEFAULT_MODEL || 'gemini-2.5-flash',
 };
 
 /**
@@ -115,7 +115,7 @@ export async function callAiCompletion({
       ...(expectJson ? { response_format: { type: 'json_object' } } : {}),
     };
 
-    const res = await fetchImpl('https://openrouter.ai/api/v1/chat/completions', {
+    let res = await fetchImpl('https://openrouter.ai/api/v1/chat/completions', {
       method: 'POST',
       allowedHosts: ['openrouter.ai'],
       timeoutMs: 45000,
@@ -129,7 +129,32 @@ export async function callAiCompletion({
       body: JSON.stringify(body),
     });
 
-    const json = JSON.parse(res.text || '{}');
+    let json = JSON.parse(res.text || '{}');
+    if (
+      !res.ok &&
+      res.status === 400 &&
+      expectJson &&
+      body.response_format &&
+      /response_format|json_object/i.test(json?.error?.message || '')
+    ) {
+      const retryBody = { ...body };
+      delete retryBody.response_format;
+      res = await fetchImpl('https://openrouter.ai/api/v1/chat/completions', {
+        method: 'POST',
+        allowedHosts: ['openrouter.ai'],
+        timeoutMs: 45000,
+        maxBytes: 2 * 1024 * 1024,
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${creds.apiKey}`,
+          'HTTP-Referer': env.clientOrigin,
+          'X-Title': 'JobPilot',
+        },
+        body: JSON.stringify(retryBody),
+      });
+      json = JSON.parse(res.text || '{}');
+    }
+
     if (!res.ok) {
       throw ApiError.badRequest(
         json?.error?.message || `OpenRouter request failed (${res.status}).`,

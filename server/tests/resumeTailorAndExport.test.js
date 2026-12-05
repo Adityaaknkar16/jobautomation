@@ -2,6 +2,10 @@ import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import mongoose from 'mongoose';
 import {
+  DEFAULT_MODELS,
+  callAiCompletion,
+} from '../src/services/aiProvider.js';
+import {
   compareResumeToJd,
   extractJdKeywords,
   suggestBestBaseVersion,
@@ -174,5 +178,46 @@ EXPERIENCE
     const docxBuf = await buildAtsSafeDocx({ rawText: sampleResume, templateStyle: 'classic' });
     assert.ok(Buffer.isBuffer(docxBuf));
     assert.deepEqual(docxBuf.subarray(0, 4), Buffer.from([0x50, 0x4b, 0x03, 0x04]));
+  });
+
+  it('defaults OpenRouter to google/gemma-4-26b-a4b-it and retries if response_format triggers 400', async () => {
+    assert.equal(DEFAULT_MODELS.openrouter, 'google/gemma-4-26b-a4b-it');
+    let calls = 0;
+    const mockRetryFetch = async (_url, opts) => {
+      calls += 1;
+      const body = JSON.parse(opts.body);
+      if (calls === 1) {
+        assert.equal(body.model, 'google/gemma-4-26b-a4b-it');
+        assert.ok(body.response_format);
+        return {
+          ok: false,
+          status: 400,
+          text: JSON.stringify({ error: { code: 400, message: 'Unsupported response_format' } }),
+        };
+      }
+      assert.equal(body.response_format, undefined);
+      return {
+        ok: true,
+        status: 200,
+        text: JSON.stringify({
+          choices: [{ message: { content: '{"ok":true}' } }],
+          usage: { prompt_tokens: 20, completion_tokens: 10 },
+        }),
+      };
+    };
+
+    const out = await callAiCompletion({
+      userId,
+      userDek: dek,
+      privacyMode: true,
+      feature: 'tailor',
+      systemPrompt: 'sys',
+      userPrompt: 'usr',
+      expectJson: true,
+      fetchImpl: mockRetryFetch,
+    });
+    assert.equal(calls, 2);
+    assert.deepEqual(out.json, { ok: true });
+    assert.equal(out.model, 'google/gemma-4-26b-a4b-it');
   });
 });

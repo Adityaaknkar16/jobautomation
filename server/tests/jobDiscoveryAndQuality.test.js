@@ -1,5 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { safeFetch } from '../src/utils/ssrf.js';
 import { analyzeJobQualityFlags } from '../src/services/jobQualityFlags.js';
 import {
   buildJobBoardSearchLinks,
@@ -268,6 +269,60 @@ Disallow: /private/
     for (const item of links) {
       assert.ok(item.url.startsWith('https://'));
       assert.match(item.url, /Backend%20Engineer/);
+    }
+  });
+
+  it('follows allow-listed HTTPS redirects only when maxRedirects > 0 and blocks off-allowlist redirects', async () => {
+    const origFetch = globalThis.fetch;
+    const publicDns = async () => [{ address: '93.184.216.34', family: 4 }];
+    try {
+      globalThis.fetch = async (url) => {
+        if (url === 'https://remotive.com/api/remote-jobs') {
+          return new Response('', {
+            status: 301,
+            headers: { location: 'https://www.remotive.com/api/remote-jobs/' },
+          });
+        }
+        if (url === 'https://www.remotive.com/api/remote-jobs/') {
+          return new Response('{"jobs":[]}', { status: 200 });
+        }
+        if (url === 'https://remoteok.com/api') {
+          return new Response('', {
+            status: 302,
+            headers: { location: 'https://evil-ssrf.example.com/internal' },
+          });
+        }
+        return new Response('', { status: 404 });
+      };
+
+      await assert.rejects(
+        () =>
+          safeFetch('https://remotive.com/api/remote-jobs', {
+            allowedHosts: ['remotive.com', 'www.remotive.com'],
+            dnsLookup: publicDns,
+          }),
+        (err) => err.code === 'SSRF_REDIRECT_BLOCKED'
+      );
+
+      const okRes = await safeFetch('https://remotive.com/api/remote-jobs', {
+        allowedHosts: ['remotive.com', 'www.remotive.com'],
+        maxRedirects: 2,
+        dnsLookup: publicDns,
+      });
+      assert.equal(okRes.status, 200);
+      assert.equal(okRes.text, '{"jobs":[]}');
+
+      await assert.rejects(
+        () =>
+          safeFetch('https://remoteok.com/api', {
+            allowedHosts: ['remoteok.com'],
+            maxRedirects: 2,
+            dnsLookup: publicDns,
+          }),
+        (err) => err.code === 'SSRF_HOST_NOT_ALLOWED'
+      );
+    } finally {
+      globalThis.fetch = origFetch;
     }
   });
 });

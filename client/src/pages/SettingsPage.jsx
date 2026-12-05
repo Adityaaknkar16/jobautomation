@@ -6,9 +6,9 @@ import { api } from '../lib/api.js';
 export function SettingsPage() {
   const queryClient = useQueryClient();
   const [keyForm, setKeyForm] = useState({
-    provider: 'gemini',
+    provider: 'openrouter',
     apiKey: '',
-    defaultModel: 'gemini-2.5-flash',
+    defaultModel: 'google/gemma-4-26b-a4b-it',
     isPreferred: true,
   });
   const [dealForm, setDealForm] = useState({
@@ -144,7 +144,7 @@ export function SettingsPage() {
                     ...keyForm,
                     provider,
                     defaultModel:
-                      provider === 'gemini' ? 'gemini-2.5-flash' : 'openai/gpt-4o-mini',
+                      provider === 'gemini' ? 'gemini-2.5-flash' : 'google/gemma-4-26b-a4b-it',
                   });
                 }}
                 className="input-field"

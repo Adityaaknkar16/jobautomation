@@ -12,6 +12,8 @@ export const AI_MODEL_PRICING_PER_1M = {
   'gemini-2.5-pro': { inputUsdPer1M: 1.25, outputUsdPer1M: 10.0 },
   'gemini-2.0-flash': { inputUsdPer1M: 0.1, outputUsdPer1M: 0.4 },
   // OpenRouter common models
+  'google/gemma-4-26b-a4b-it:free': { inputUsdPer1M: 0, outputUsdPer1M: 0 },
+  'google/gemma-4-26b-a4b-it': { inputUsdPer1M: 0.05, outputUsdPer1M: 0.18 },
   'openai/gpt-4o-mini': { inputUsdPer1M: 0.15, outputUsdPer1M: 0.6 },
   'openai/gpt-4o': { inputUsdPer1M: 2.5, outputUsdPer1M: 10.0 },
   'anthropic/claude-3.5-sonnet': { inputUsdPer1M: 3.0, outputUsdPer1M: 15.0 },

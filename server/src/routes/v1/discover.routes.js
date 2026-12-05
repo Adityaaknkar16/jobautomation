@@ -14,7 +14,7 @@ import {
   encryptHistoryNote,
   encryptJobFields,
 } from '../../services/fieldCrypto.js';
-import { runDiscoveryForUser } from '../../services/jobDiscovery.js';
+import { quickSearchPublicJobs, runDiscoveryForUser } from '../../services/jobDiscovery.js';
 import { createPostingSnapshot } from '../../services/postingSnapshot.js';
 
 const router = express.Router();
@@ -27,11 +27,36 @@ const runSchema = z.object({
     .optional(),
 });
 
+const quickSearchSchema = z.object({
+  keywords: z.array(z.string().trim().min(1).max(80)).max(20).optional().default([]),
+  locations: z.array(z.string().trim().min(1).max(80)).max(15).optional().default([]),
+  platforms: z
+    .array(z.enum(['remoteok', 'remotive', 'weworkremotely', 'hn_hiring']))
+    .max(4)
+    .optional()
+    .default(['remotive', 'remoteok', 'weworkremotely', 'hn_hiring']),
+  atsPlatform: z.union([z.literal(''), z.enum(['greenhouse', 'lever', 'ashby', 'workable'])]).optional().default(''),
+  companySlug: z.string().trim().max(120).optional().default(''),
+});
+
 const idParamSchema = z.object({
   id: z.string().refine((v) => mongoose.isValidObjectId(v), {
     message: 'Invalid discovered job ID',
   }),
 });
+
+router.post(
+  '/quick-search',
+  validate({ body: quickSearchSchema }),
+  asyncHandler(async (req, res) => {
+    const data = await quickSearchPublicJobs({
+      userId: req.user.id,
+      userDek: req.userDek,
+      ...req.body,
+    });
+    return sendSuccess(res, data);
+  })
+);
 
 router.post(
   '/run',
