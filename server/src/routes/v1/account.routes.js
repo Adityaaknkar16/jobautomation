@@ -1,0 +1,368 @@
+import express from 'express';
+import ExcelJS from 'exceljs';
+import { z } from 'zod';
+import { env } from '../../config/env.js';
+import { User } from '../../models/User.js';
+import { Session } from '../../models/Session.js';
+import { Profile } from '../../models/Profile.js';
+import { Resume } from '../../models/Resume.js';
+import { SavedAnswer } from '../../models/SavedAnswer.js';
+import { Job } from '../../models/Job.js';
+import { Application } from '../../models/Application.js';
+import { AuditLog } from '../../models/AuditLog.js';
+import { Passkey } from '../../models/Passkey.js';
+import { WebAuthnChallenge } from '../../models/WebAuthnChallenge.js';
+import { ExtensionToken } from '../../models/ExtensionToken.js';
+import { OAuthToken } from '../../models/OAuthToken.js';
+import { ApiKeySecret } from '../../models/ApiKeySecret.js';
+import { AISpendingConfig } from '../../models/AISpendingConfig.js';
+import { AIUsageLog } from '../../models/AIUsageLog.js';
+import { clearSessionCookies, requireAuth } from '../../middleware/auth.js';
+import { validate } from '../../middleware/validate.js';
+import { ApiError } from '../../utils/apiError.js';
+import { asyncHandler, sendSuccess } from '../../utils/apiResponse.js';
+import {
+  decryptField,
+  encryptDataKey,
+  encryptField,
+  generateDataKey,
+  rotateFieldCiphertext,
+} from '../../utils/encryption.js';
+import {
+  decryptApplicationDoc,
+  decryptJobDoc,
+  decryptProfileDoc,
+  decryptResumeDoc,
+  decryptSavedAnswerDoc,
+} from '../../services/fieldCrypto.js';
+import {
+  deleteEncryptedResumeFile,
+  readEncryptedResumeFile,
+  saveEncryptedResumeFile,
+} from '../../services/encryptedStorage.js';
+import { recordAuditLog } from '../../services/auditService.js';
+import { triggerPanicLockdown } from '../../services/panicService.js';
+
+const router = express.Router();
+router.use(requireAuth);
+
+const privacyModeSchema = z.object({
+  privacyMode: z.boolean(),
+});
+
+const deleteAccountSchema = z.object({
+  password: z.string().min(1, 'Password is required to delete your account'),
+  confirmation: z.literal('DELETE MY ACCOUNT'),
+});
+
+router.patch(
+  '/privacy-mode',
+  validate({ body: privacyModeSchema }),
+  asyncHandler(async (req, res) => {
+    const user = await User.findByIdAndUpdate(
+      req.user.id,
+      { $set: { privacyMode: req.body.privacyMode } },
+      { new: true }
+    ).lean();
+
+    await recordAuditLog({
+      userId: req.user.id,
+      action: 'PRIVACY_MODE_CHANGED',
+      req,
+      metadata: { privacyMode: req.body.privacyMode },
+    });
+
+    return sendSuccess(res, { privacyMode: Boolean(user.privacyMode) });
+  })
+);
+
+router.get(
+  '/audit-logs',
+  asyncHandler(async (req, res) => {
+    const logs = await AuditLog.find({ userId: req.user.id })
+      .sort({ createdAt: -1 })
+      .limit(100)
+      .lean();
+
+    return sendSuccess(res, { logs });
+  })
+);
+
+/**
+ * Rotate the user's DEK (and re-wrap with active master key version), re-encrypting all stored fields & files.
+ */
+router.post(
+  '/rotate-key',
+  asyncHandler(async (req, res) => {
+    const user = await User.findById(req.user.id).select(
+      '+dataKeyCiphertext +twoFactorSecretEncrypted +twoFactorPendingSecretEncrypted'
+    );
+    if (!user) throw ApiError.notFound('User not found.');
+
+    const oldDek = req.userDek;
+    const newDek = generateDataKey();
+
+    user.emailEncrypted = rotateFieldCiphertext(user.emailEncrypted, oldDek, newDek);
+    if (user.twoFactorSecretEncrypted) {
+      user.twoFactorSecretEncrypted = rotateFieldCiphertext(
+        user.twoFactorSecretEncrypted,
+        oldDek,
+        newDek
+      );
+    }
+    if (user.twoFactorPendingSecretEncrypted) {
+      user.twoFactorPendingSecretEncrypted = rotateFieldCiphertext(
+        user.twoFactorPendingSecretEncrypted,
+        oldDek,
+        newDek
+      );
+    }
+    user.dataKeyCiphertext = encryptDataKey(newDek, env.masterKeys, env.activeMasterKeyVersion);
+    user.dataKeyVersion = env.activeMasterKeyVersion;
+    await user.save();
+
+    const profile = await Profile.findOne({ userId: req.user.id });
+    if (profile) {
+      const encFields = [
+        'emailEncrypted',
+        'phoneEncrypted',
+        'cityEncrypted',
+        'stateEncrypted',
+        'countryEncrypted',
+        'pinEncrypted',
+        'linkedinEncrypted',
+        'githubEncrypted',
+        'portfolioEncrypted',
+        'currentCTCEncrypted',
+        'expectedCTCEncrypted',
+        'workAuthorizationEncrypted',
+      ];
+      for (const f of encFields) {
+        if (profile[f]) profile[f] = rotateFieldCiphertext(profile[f], oldDek, newDek);
+      }
+      await profile.save();
+    }
+
+    const resumes = await Resume.find({ userId: req.user.id });
+    for (const resume of resumes) {
+      if (resume.originalFileNameEncrypted) {
+        resume.originalFileNameEncrypted = rotateFieldCiphertext(
+          resume.originalFileNameEncrypted,
+          oldDek,
+          newDek
+        );
+      }
+      if (resume.rawTextEncrypted) {
+        resume.rawTextEncrypted = rotateFieldCiphertext(resume.rawTextEncrypted, oldDek, newDek);
+      }
+      if (resume.structuredEncrypted) {
+        resume.structuredEncrypted = rotateFieldCiphertext(
+          resume.structuredEncrypted,
+          oldDek,
+          newDek
+        );
+      }
+      if (resume.encryptedFileKey) {
+        const plainFile = await readEncryptedResumeFile({
+          storageKey: resume.encryptedFileKey,
+          dekBuffer: oldDek,
+        });
+        const oldKey = resume.encryptedFileKey;
+        const { storageKey } = await saveEncryptedResumeFile({
+          buffer: plainFile,
+          dekBuffer: newDek,
+        });
+        resume.encryptedFileKey = storageKey;
+        await deleteEncryptedResumeFile(oldKey);
+      }
+      await resume.save();
+    }
+
+    const answers = await SavedAnswer.find({ userId: req.user.id });
+    for (const ans of answers) {
+      ans.keywordEncrypted = rotateFieldCiphertext(ans.keywordEncrypted, oldDek, newDek);
+      if (ans.aliasesEncrypted) {
+        ans.aliasesEncrypted = rotateFieldCiphertext(ans.aliasesEncrypted, oldDek, newDek);
+      }
+      ans.answerEncrypted = rotateFieldCiphertext(ans.answerEncrypted, oldDek, newDek);
+      await ans.save();
+    }
+
+    const jobs = await Job.find({ userId: req.user.id });
+    for (const job of jobs) {
+      for (const f of ['linkEncrypted', 'locationEncrypted', 'jdTextEncrypted', 'notesEncrypted']) {
+        if (job[f]) job[f] = rotateFieldCiphertext(job[f], oldDek, newDek);
+      }
+      await job.save();
+    }
+
+    const apps = await Application.find({ userId: req.user.id });
+    for (const app of apps) {
+      for (const entry of app.history) {
+        if (entry.noteEncrypted) {
+          entry.noteEncrypted = rotateFieldCiphertext(entry.noteEncrypted, oldDek, newDek);
+        }
+      }
+      await app.save();
+    }
+
+    await recordAuditLog({
+      userId: req.user.id,
+      action: 'DATA_KEY_ROTATED',
+      req,
+      metadata: { masterKeyVersion: env.activeMasterKeyVersion },
+    });
+
+    return sendSuccess(res, {
+      rotated: true,
+      dataKeyVersion: env.activeMasterKeyVersion,
+    });
+  })
+);
+
+router.get(
+  '/export',
+  asyncHandler(async (req, res) => {
+    const format = req.query.format === 'xlsx' ? 'xlsx' : 'json';
+
+    const [profileDoc, resumeDocs, answerDocs, jobDocs, appDocs] = await Promise.all([
+      Profile.findOne({ userId: req.user.id }).lean(),
+      Resume.find({ userId: req.user.id }).lean(),
+      SavedAnswer.find({ userId: req.user.id }).lean(),
+      Job.find({ userId: req.user.id }).lean(),
+      Application.find({ userId: req.user.id }).lean(),
+    ]);
+
+    const exportPayload = {
+      exportedAt: new Date().toISOString(),
+      account: {
+        id: req.user.id,
+        name: req.user.name,
+        email: req.user.email,
+        privacyMode: req.user.privacyMode,
+      },
+      profile: decryptProfileDoc(profileDoc, req.userDek),
+      resumes: resumeDocs.map((d) => decryptResumeDoc(d, req.userDek)),
+      savedAnswers: answerDocs.map((d) => decryptSavedAnswerDoc(d, req.userDek)),
+      jobs: jobDocs.map((d) => decryptJobDoc(d, req.userDek)),
+      applications: appDocs.map((d) => decryptApplicationDoc(d, req.userDek)),
+    };
+
+    await recordAuditLog({
+      userId: req.user.id,
+      action: 'DATA_EXPORTED',
+      req,
+      metadata: { format },
+    });
+
+    if (format === 'xlsx') {
+      const workbook = new ExcelJS.Workbook();
+      workbook.creator = 'JobPilot';
+      workbook.created = new Date();
+
+      const jobsSheet = workbook.addWorksheet('Jobs');
+      jobsSheet.columns = [
+        { header: 'Company', key: 'company', width: 24 },
+        { header: 'Title', key: 'title', width: 28 },
+        { header: 'Status', key: 'status', width: 14 },
+        { header: 'Source', key: 'source', width: 16 },
+        { header: 'Location', key: 'location', width: 20 },
+        { header: 'Match Score', key: 'matchScore', width: 12 },
+        { header: 'Follow-Up Date', key: 'followUpDate', width: 18 },
+        { header: 'Link', key: 'link', width: 40 },
+        { header: 'Notes', key: 'notes', width: 40 },
+      ];
+      for (const job of exportPayload.jobs) {
+        jobsSheet.addRow({
+          ...job,
+          followUpDate: job.followUpDate ? new Date(job.followUpDate).toISOString().slice(0, 10) : '',
+        });
+      }
+
+      const qaSheet = workbook.addWorksheet('Saved Q&A');
+      qaSheet.columns = [
+        { header: 'Keyword', key: 'keyword', width: 25 },
+        { header: 'Category', key: 'category', width: 18 },
+        { header: 'Aliases', key: 'aliases', width: 30 },
+        { header: 'Answer', key: 'answer', width: 60 },
+      ];
+      for (const qa of exportPayload.savedAnswers) {
+        qaSheet.addRow({
+          ...qa,
+          aliases: (qa.aliases || []).join(', '),
+        });
+      }
+
+      const buffer = await workbook.xlsx.writeBuffer();
+      res.setHeader(
+        'Content-Type',
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+      );
+      res.setHeader('Content-Disposition', 'attachment; filename="jobpilot-export.xlsx"');
+      res.setHeader('Cache-Control', 'no-store');
+      return res.send(Buffer.from(buffer));
+    }
+
+    res.setHeader('Content-Type', 'application/json');
+    res.setHeader('Content-Disposition', 'attachment; filename="jobpilot-export.json"');
+    res.setHeader('Cache-Control', 'no-store');
+    return res.send(JSON.stringify(exportPayload, null, 2));
+  })
+);
+
+router.post(
+  '/panic',
+  asyncHandler(async (req, res) => {
+    const result = await triggerPanicLockdown({
+      userId: req.user.id,
+      reason: 'panic_button',
+      req,
+    });
+    clearSessionCookies(res);
+    return sendSuccess(res, result);
+  })
+);
+
+router.delete(
+  '/',
+  validate({ body: deleteAccountSchema }),
+  asyncHandler(async (req, res) => {
+    const user = await User.findById(req.user.id).select('+passwordHash');
+    if (!user) throw ApiError.notFound('Account not found.');
+
+    const valid = await user.comparePassword(req.body.password);
+    if (!valid) {
+      throw ApiError.unauthorized('Password is incorrect.');
+    }
+
+    const resumes = await Resume.find({ userId: req.user.id }).lean();
+    for (const r of resumes) {
+      if (r.encryptedFileKey) {
+        await deleteEncryptedResumeFile(r.encryptedFileKey);
+      }
+    }
+
+    await Promise.all([
+      Session.deleteMany({ userId: req.user.id }),
+      Profile.deleteMany({ userId: req.user.id }),
+      Resume.deleteMany({ userId: req.user.id }),
+      SavedAnswer.deleteMany({ userId: req.user.id }),
+      Job.deleteMany({ userId: req.user.id }),
+      Application.deleteMany({ userId: req.user.id }),
+      AuditLog.deleteMany({ userId: req.user.id }),
+      Passkey.deleteMany({ userId: req.user.id }),
+      WebAuthnChallenge.deleteMany({ userId: req.user.id }),
+      ExtensionToken.deleteMany({ userId: req.user.id }),
+      OAuthToken.deleteMany({ userId: req.user.id }),
+      ApiKeySecret.deleteMany({ userId: req.user.id }),
+      AISpendingConfig.deleteMany({ userId: req.user.id }),
+      AIUsageLog.deleteMany({ userId: req.user.id }),
+      User.deleteOne({ _id: req.user.id }),
+    ]);
+
+    clearSessionCookies(res);
+    return sendSuccess(res, { deleted: true });
+  })
+);
+
+export default router;

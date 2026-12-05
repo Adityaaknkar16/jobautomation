@@ -1,0 +1,19 @@
+{
+  "name": "jobpilot",
+  "version": "0.1.0",
+  "private": true,
+  "description": "JobPilot — personal job-search automation platform (MERN + Chrome Extension)",
+  "scripts": {
+    "setup:env": "node server/src/scripts/initEnv.js",
+    "check:secrets": "node server/src/scripts/checkSecrets.js",
+    "install:all": "npm --prefix server install && npm --prefix client install",
+    "dev:server": "npm --prefix server run dev",
+    "dev:client": "npm --prefix client run dev",
+    "test:server": "npm --prefix server test",
+    "test:client": "npm --prefix client test",
+    "test": "npm --prefix server test",
+    "seed": "npm --prefix server run seed",
+    "db:up": "docker compose up -d mongodb",
+    "db:down": "docker compose down"
+  }
+}
