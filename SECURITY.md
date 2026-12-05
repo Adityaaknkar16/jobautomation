@@ -15,6 +15,7 @@ JobPilot assumes that any single layer—including a database dump or stolen ses
   - `SavedAnswer`: keywords, aliases, and answers.
   - Phase 2 models: `ApiKeySecret` (encrypted API keys), `Resume` tailored versions, `EmailDraft`, `CoverLetterSnippet`, `JobSnapshot`, and `AnswerHistory`.
   - Phase 3 models: `DiscoveredJob` (link & description encrypted), `ForwardingInboxConfig` (address local token encrypted + token hashed), and `InboundEmailEvent` (sender, subject, sanitized plain-text body encrypted).
+  - Phase 4 models: `ExtensionToken` (scoped SHA-256 hashed Bearer tokens `jp_ext_...` with expiration and instant revocation; never stored in plaintext).
   - Upcoming phases: OAuth tokens, contacts, and salary offers.
 
 ## 3. Authentication & Session Security
@@ -37,6 +38,11 @@ JobPilot assumes that any single layer—including a database dump or stolen ses
 - **Public Discovery & ToS Safety (`server/src/services/jobDiscovery.js`):** Only documented public ATS JSON boards (`boards-api.greenhouse.io`, `api.lever.co`, `api.ashbyhq.com`, `apply.workable.com`) and open feeds (`remoteok.com`, `remotive.com`, `weworkremotely.com`, `hn.algolia.com`) are queried, enforcing cached `robots.txt` rules, polite delays, retries, and no scraping of LinkedIn/Naukri/Indeed/Wellfound/X.
 - **Forwarding Inbox & Inbound Email Security (`server/src/services/forwardingInbox.js`):** Avoids broad Gmail OAuth tokens; protects `POST /api/v1/inbound-email/webhook` with HMAC-SHA256 signature verification over raw body + 5-minute timestamp replay window (`X-JobPilot-Timestamp` / `X-JobPilot-Signature`), enforces per-user sender allow-lists (`SENDER_NOT_ALLOWED`), strips `<script>`, `<style>`, `<iframe>`, and `<img>` tracking pixels before encrypted storage, deduplicates by `messageId`, supports instant address rotation, and never modifies tracked job statuses without explicit user confirmation.
 - **Telegram Capture & Cron Isolation (`server/src/services/telegramService.js`, `server/src/routes/v1/internal.routes.js`):** `POST /api/v1/telegram/webhook` enforces constant-time `X-Telegram-Bot-Api-Secret-Token` validation, uses short-lived hashed `/link` codes, and silently ignores any unlinked Telegram `chatId`. External scheduled discovery and daily digests run only via `/api/v1/internal/cron/*` guarded by constant-time `X-Cron-Secret`.
+- **Chrome Extension Security (`extension/`, `server/src/middleware/extensionAuth.js`):**
+  - Uses MV3 with strict CSP (`script-src 'self'; object-src 'self'`), no `web_accessible_resources` (prevents extension fingerprinting), no `<all_urls>` host permissions, and automatic Score Overlay injection restricted solely to supported public ATS boards (`greenhouse.io`, `lever.co`, `ashbyhq.com`, `workable.com`, `myworkdayjobs.com`, `smartrecruiters.com`).
+  - Authenticates exclusively via scoped, revocable, expiring `Bearer jp_ext_...` tokens (`read:profile`, `write:jobs`, `read:answers`, `ai:answer`) kept in `chrome.storage.local` (never `chrome.storage.sync`), cleanly separated from web session cookies.
+  - All Shadow DOM Score Overlay and Side Panel text uses `textContent` DOM nodes (zero `innerHTML`) to prevent DOM XSS from untrusted postings; autofill skips `password`, `hidden`, `file`, bank, payment, and tax/government ID fields and never clicks Submit buttons.
+  - Production CORS allows a `chrome-extension://<id>` origin only when explicitly listed in `EXTRA_ALLOWED_ORIGINS`.
 - **Logging & Redaction:** `pino` redacts auth headers, cookies, passwords, keys, resume text, JD text, notes, and PII.
 - **Tenant Isolation:** Every database query is explicitly scoped by `userId`.
 

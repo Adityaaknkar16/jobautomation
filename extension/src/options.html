@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>JobPilot Extension Options</title>
+    <link rel="stylesheet" href="extension.css" />
+  </head>
+  <body class="options-body">
+    <div class="header">
+      <div>
+        <div class="brand">JobPilot Extension Settings</div>
+        <div class="subtitle">Connect using a scoped Bearer token from Security &amp; Privacy.</div>
+      </div>
+    </div>
+
+    <div id="statusBox" class="alert hidden"></div>
+
+    <form id="optionsForm" class="card">
+      <div style="margin-bottom: 12px">
+        <label class="label" for="apiBaseUrl">JobPilot API Base URL (https:// or localhost)</label>
+        <input
+          id="apiBaseUrl"
+          class="input"
+          type="url"
+          required
+          placeholder="http://localhost:5000"
+        />
+      </div>
+
+      <div style="margin-bottom: 12px">
+        <label class="label" for="extensionToken">
+          Scoped Extension Bearer Token (stored only in local Chrome storage)
+        </label>
+        <div class="row">
+          <input
+            id="extensionToken"
+            class="input"
+            type="password"
+            placeholder="jp_ext_..."
+            autocomplete="off"
+          />
+          <button id="toggleRevealBtn" class="btn" type="button">Show</button>
+        </div>
+        <div id="tokenHint" class="subtitle" style="margin-top: 4px"></div>
+      </div>
+
+      <div style="margin-bottom: 14px">
+        <label class="row" style="cursor: pointer">
+          <input id="autoOverlay" type="checkbox" />
+          <span style="font-size: 12px">
+            Show automatic Match Score &amp; Quality Overlay on supported public ATS boards
+            (Greenhouse, Lever, Ashby, Workable, Workday, SmartRecruiters)
+          </span>
+        </label>
+      </div>
+
+      <div class="row-between">
+        <button id="disconnectBtn" class="btn btn-danger" type="button">
+          Disconnect &amp; Wipe Local Token
+        </button>
+        <button id="saveBtn" class="btn btn-primary" type="submit">
+          Save &amp; Verify Connection
+        </button>
+      </div>
+    </form>
+
+    <div class="card">
+      <div style="font-weight: 700; margin-bottom: 6px">Privacy &amp; Safety Guarantees</div>
+      <ul style="margin: 0; padding-left: 16px; color: #94a3b8; font-size: 12px">
+        <li>Your token is stored locally via <code>chrome.storage.local</code> (never synced to cloud Chrome Sync).</li>
+        <li>Password, hidden, file, bank, and tax/government ID fields are always skipped during autofill.</li>
+        <li>JobPilot never auto-submits applications or auto-scrapes LinkedIn, Naukri, Indeed, Wellfound, or X.</li>
+      </ul>
+    </div>
+
+    <script type="module" src="options.js"></script>
+  </body>
+</html>

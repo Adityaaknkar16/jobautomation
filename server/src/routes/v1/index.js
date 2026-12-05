@@ -17,6 +17,12 @@ import alertsRoutes from './alerts.routes.js';
 import inboundEmailRoutes from './inboundEmail.routes.js';
 import telegramRoutes from './telegram.routes.js';
 import internalRoutes from './internal.routes.js';
+import extensionTokensRoutes from './extensionTokens.routes.js';
+import extensionRoutes from './extension.routes.js';
+import interviewPrepRoutes from './interviewPrep.routes.js';
+import mockInterviewsRoutes from './mockInterviews.routes.js';
+import debriefsRoutes from './debriefs.routes.js';
+import offersRoutes from './offers.routes.js';
 
 const router = express.Router();
 
@@ -51,5 +57,11 @@ router.use('/alerts', alertsRoutes);
 router.use('/inbound-email', inboundEmailRoutes);
 router.use('/telegram', telegramRoutes);
 router.use('/internal', internalRoutes);
+router.use('/extension-tokens', extensionTokensRoutes);
+router.use('/extension', extensionRoutes);
+router.use('/interview-prep', interviewPrepRoutes);
+router.use('/mock-interviews', mockInterviewsRoutes);
+router.use('/debriefs', debriefsRoutes);
+router.use('/offers', offersRoutes);
 
 export default router;

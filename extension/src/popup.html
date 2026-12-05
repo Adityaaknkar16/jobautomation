@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>JobPilot Assistant</title>
+    <link rel="stylesheet" href="extension.css" />
+  </head>
+  <body class="popup-body">
+    <div class="header">
+      <div>
+        <div class="brand">JobPilot</div>
+        <div id="connSubtitle" class="subtitle">Checking connection...</div>
+      </div>
+      <div class="row">
+        <button id="openPanelBtn" class="btn btn-primary" type="button">Side Panel</button>
+        <button id="optionsBtn" class="btn" type="button">Options</button>
+      </div>
+    </div>
+
+    <div id="alertBox" class="alert hidden"></div>
+
+    <!-- Current Page Job Analysis & Save -->
+    <div class="card">
+      <div class="row-between" style="margin-bottom: 6px">
+        <div style="font-weight: 700">Current Job Page</div>
+        <button id="analyzeBtn" class="btn" type="button" style="padding: 4px 8px; font-size: 11px">
+          Score &amp; Check
+        </button>
+      </div>
+      <div id="jobTitleEl" style="font-weight: 600; margin-bottom: 2px">Scanning tab...</div>
+      <div id="jobMetaEl" class="subtitle" style="margin-bottom: 8px"></div>
+
+      <div id="analysisSummary" class="hidden" style="margin-bottom: 8px">
+        <div class="row" style="margin-bottom: 6px; flex-wrap: wrap">
+          <span id="scoreBadge" class="pill" style="background: #0f172a; color: #93c5fd"></span>
+          <span id="verdictBadge" class="pill"></span>
+        </div>
+        <ul id="reasonsList" style="margin: 4px 0; padding-left: 16px; color: #cbd5e1; font-size: 11px"></ul>
+        <div id="flagsBox" class="alert alert-warn hidden" style="margin-top: 6px; margin-bottom: 0"></div>
+      </div>
+
+      <div id="dupWarnBox" class="alert alert-warn hidden"></div>
+
+      <div class="row">
+        <button id="saveJobBtn" class="btn btn-primary" type="button" style="flex: 1">
+          Save to Tracker
+        </button>
+        <button id="overrideSaveBtn" class="btn btn-danger hidden" type="button">
+          Save Anyway
+        </button>
+      </div>
+    </div>
+
+    <!-- Quick Autofill -->
+    <div class="card">
+      <div class="row-between" style="margin-bottom: 6px">
+        <div style="font-weight: 700">Smart Form Autofill</div>
+        <button id="scanFillBtn" class="btn btn-primary" type="button" style="padding: 4px 10px; font-size: 11px">
+          Fill Matched Fields
+        </button>
+      </div>
+      <div id="autofillStatus" class="subtitle">
+        Fills unfilled fields cleanly from your encrypted Profile &amp; Saved Q&amp;A. Never clicks
+        Submit. Open Side Panel to review or edit individual fields.
+      </div>
+    </div>
+
+    <!-- One-Click Resume Download -->
+    <div class="card" style="margin-bottom: 0">
+      <label class="label" for="resumeSelect">Quick Resume Download</label>
+      <div class="row">
+        <select id="resumeSelect" class="select" style="flex: 1"></select>
+        <button id="downloadResumeBtn" class="btn" type="button">Download</button>
+      </div>
+    </div>
+
+    <script type="module" src="popup.js"></script>
+  </body>
+</html>

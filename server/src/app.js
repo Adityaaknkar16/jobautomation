@@ -47,17 +47,22 @@ export function createApp() {
 
   const allowedOrigins = new Set([env.clientOrigin, ...env.extraAllowedOrigins]);
   const devLocalOriginRegex = /^https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?$/i;
+  const devChromeExtensionRegex = /^chrome-extension:\/\/[a-p]{32}$/;
 
   app.use(
     cors({
       origin(origin, callback) {
         if (!origin) return callback(null, true);
-        if (allowedOrigins.has(origin) || (!env.isProd && devLocalOriginRegex.test(origin))) {
+        if (
+          allowedOrigins.has(origin) ||
+          (!env.isProd && (devLocalOriginRegex.test(origin) || devChromeExtensionRegex.test(origin)))
+        ) {
           return callback(null, true);
         }
         return callback(ApiError.forbidden(`Origin ${origin} is not allowed by CORS.`, 'CORS_BLOCKED'));
       },
       credentials: true,
+      exposedHeaders: ['Content-Disposition'],
     })
   );
 

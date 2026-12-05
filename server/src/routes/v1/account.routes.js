@@ -28,6 +28,10 @@ import { AlertSettings } from '../../models/AlertSettings.js';
 import { ForwardingInboxConfig } from '../../models/ForwardingInboxConfig.js';
 import { InboundEmailEvent } from '../../models/InboundEmailEvent.js';
 import { TelegramLinkToken } from '../../models/TelegramLinkToken.js';
+import { InterviewPrep } from '../../models/InterviewPrep.js';
+import { MockInterviewSession } from '../../models/MockInterviewSession.js';
+import { InterviewDebrief } from '../../models/InterviewDebrief.js';
+import { Offer } from '../../models/Offer.js';
 import { clearSessionCookies, requireAuth } from '../../middleware/auth.js';
 import { validate } from '../../middleware/validate.js';
 import { ApiError } from '../../utils/apiError.js';
@@ -45,7 +49,11 @@ import {
   decryptDiscoveredJobDoc,
   decryptDraftDoc,
   decryptInboundEmailDoc,
+  decryptInterviewPrepDoc,
   decryptJobDoc,
+  decryptMockSessionDoc,
+  decryptDebriefDoc,
+  decryptOfferDoc,
   decryptProfileDoc,
   decryptResumeDoc,
   decryptSavedAnswerDoc,
@@ -293,6 +301,45 @@ router.post(
       await ie.save();
     }
 
+    const prepKits = await InterviewPrep.find({ userId: req.user.id });
+    for (const pk of prepKits) {
+      if (pk.prepKitEncrypted) {
+        pk.prepKitEncrypted = rotateFieldCiphertext(pk.prepKitEncrypted, oldDek, newDek);
+      }
+      await pk.save();
+    }
+
+    const mockSessions = await MockInterviewSession.find({ userId: req.user.id });
+    for (const ms of mockSessions) {
+      for (const f of ['transcriptEncrypted', 'feedbackEncrypted']) {
+        if (ms[f]) ms[f] = rotateFieldCiphertext(ms[f], oldDek, newDek);
+      }
+      await ms.save();
+    }
+
+    const debriefs = await InterviewDebrief.find({ userId: req.user.id });
+    for (const db of debriefs) {
+      for (const f of [
+        'interviewersEncrypted',
+        'questionsAskedEncrypted',
+        'wentWellEncrypted',
+        'toImproveEncrypted',
+        'notesEncrypted',
+        'followUpDraftEncrypted',
+      ]) {
+        if (db[f]) db[f] = rotateFieldCiphertext(db[f], oldDek, newDek);
+      }
+      await db.save();
+    }
+
+    const offers = await Offer.find({ userId: req.user.id });
+    for (const off of offers) {
+      if (off.compensationEncrypted) {
+        off.compensationEncrypted = rotateFieldCiphertext(off.compensationEncrypted, oldDek, newDek);
+      }
+      await off.save();
+    }
+
     await recordAuditLog({
       userId: req.user.id,
       action: 'DATA_KEY_ROTATED',
@@ -326,6 +373,10 @@ router.get(
       sourceDocs,
       discoveredDocs,
       inboundDocs,
+      prepDocs,
+      mockDocs,
+      debriefDocs,
+      offerDocs,
     ] = await Promise.all([
       Profile.findOne({ userId: req.user.id }).lean(),
       Resume.find({ userId: req.user.id }).lean(),
@@ -340,6 +391,10 @@ router.get(
       Source.find({ userId: req.user.id }).lean(),
       DiscoveredJob.find({ userId: req.user.id }).lean(),
       InboundEmailEvent.find({ userId: req.user.id }).lean(),
+      InterviewPrep.find({ userId: req.user.id }).lean(),
+      MockInterviewSession.find({ userId: req.user.id }).lean(),
+      InterviewDebrief.find({ userId: req.user.id }).lean(),
+      Offer.find({ userId: req.user.id }).lean(),
     ]);
 
     const exportPayload = {
@@ -363,6 +418,10 @@ router.get(
       sources: sourceDocs,
       discoveredJobs: discoveredDocs.map((d) => decryptDiscoveredJobDoc(d, req.userDek)),
       inboundEmails: inboundDocs.map((d) => decryptInboundEmailDoc(d, req.userDek)),
+      interviewPreps: prepDocs.map((d) => decryptInterviewPrepDoc(d, req.userDek)),
+      mockInterviews: mockDocs.map((d) => decryptMockSessionDoc(d, req.userDek)),
+      interviewDebriefs: debriefDocs.map((d) => decryptDebriefDoc(d, req.userDek)),
+      offers: offerDocs.map((d) => decryptOfferDoc(d, req.userDek)),
     };
 
     await recordAuditLog({
@@ -485,6 +544,10 @@ router.delete(
       ForwardingInboxConfig.deleteMany({ userId: req.user.id }),
       InboundEmailEvent.deleteMany({ userId: req.user.id }),
       TelegramLinkToken.deleteMany({ userId: req.user.id }),
+      InterviewPrep.deleteMany({ userId: req.user.id }),
+      MockInterviewSession.deleteMany({ userId: req.user.id }),
+      InterviewDebrief.deleteMany({ userId: req.user.id }),
+      Offer.deleteMany({ userId: req.user.id }),
       User.deleteOne({ _id: req.user.id }),
     ]);
 

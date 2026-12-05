@@ -14,6 +14,8 @@ import { OutreachPage } from './pages/OutreachPage.jsx';
 import { SettingsPage } from './pages/SettingsPage.jsx';
 import { DiscoveryPage } from './pages/DiscoveryPage.jsx';
 import { AlertsAndInboxPage } from './pages/AlertsAndInboxPage.jsx';
+import { InterviewPrepPage } from './pages/InterviewPrepPage.jsx';
+import { OffersPage } from './pages/OffersPage.jsx';
 
 function AppRoutes() {
   const { user, isLoading } = useAuth();
@@ -54,6 +56,8 @@ function AppRoutes() {
         <Route path="/resume" element={<ResumePage />} />
         <Route path="/tailor" element={<TailorPage />} />
         <Route path="/outreach" element={<OutreachPage />} />
+        <Route path="/interview-prep" element={<InterviewPrepPage />} />
+        <Route path="/offers" element={<OffersPage />} />
         <Route path="/profile" element={<ProfilePage />} />
         <Route path="/settings" element={<SettingsPage />} />
         <Route path="/spending" element={<SpendingPage />} />

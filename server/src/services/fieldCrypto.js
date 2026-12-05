@@ -358,3 +358,126 @@ export function decryptInboundEmailDoc(doc, dek) {
     createdAt: doc.createdAt,
   };
 }
+
+// --- Phase 5: Interview Prep, Mock Interviews, Debriefs & Offers ---
+
+export function encryptInterviewPrepFields(prepKitObj, dek) {
+  return {
+    prepKitEncrypted: encryptJsonField(prepKitObj || {}, dek),
+  };
+}
+
+export function decryptInterviewPrepDoc(doc, dek) {
+  if (!doc) return null;
+  return {
+    _id: doc._id,
+    userId: doc.userId,
+    jobId: doc.jobId || null,
+    company: doc.company,
+    role: doc.role,
+    roundType: doc.roundType,
+    provider: doc.provider || 'local',
+    model: doc.model || 'deterministic',
+    prepKit: decryptJsonField(doc.prepKitEncrypted, dek, {}),
+    createdAt: doc.createdAt,
+    updatedAt: doc.updatedAt,
+  };
+}
+
+export function encryptMockSessionFields({ transcript, feedback }, dek) {
+  const out = {};
+  if (transcript !== undefined) {
+    out.transcriptEncrypted = encryptJsonField(transcript || [], dek);
+  }
+  if (feedback !== undefined) {
+    out.feedbackEncrypted = feedback ? encryptJsonField(feedback, dek) : '';
+  }
+  return out;
+}
+
+export function decryptMockSessionDoc(doc, dek) {
+  if (!doc) return null;
+  return {
+    _id: doc._id,
+    userId: doc.userId,
+    jobId: doc.jobId || null,
+    company: doc.company,
+    role: doc.role,
+    roundType: doc.roundType,
+    difficulty: doc.difficulty,
+    status: doc.status,
+    overallScore: doc.overallScore ?? null,
+    transcript: decryptJsonField(doc.transcriptEncrypted, dek, []),
+    feedback: doc.feedbackEncrypted ? decryptJsonField(doc.feedbackEncrypted, dek, null) : null,
+    provider: doc.provider || '',
+    model: doc.model || '',
+    createdAt: doc.createdAt,
+    updatedAt: doc.updatedAt,
+  };
+}
+
+export function encryptDebriefFields(
+  { interviewers, questionsAsked, wentWell, toImprove, notes, followUpDraft },
+  dek
+) {
+  const out = {};
+  if (interviewers !== undefined) out.interviewersEncrypted = encryptJsonField(interviewers || [], dek);
+  if (questionsAsked !== undefined) {
+    out.questionsAskedEncrypted = encryptJsonField(questionsAsked || [], dek);
+  }
+  if (wentWell !== undefined) out.wentWellEncrypted = encryptField(wentWell || '', dek);
+  if (toImprove !== undefined) out.toImproveEncrypted = encryptField(toImprove || '', dek);
+  if (notes !== undefined) out.notesEncrypted = encryptField(notes || '', dek);
+  if (followUpDraft !== undefined) {
+    out.followUpDraftEncrypted = encryptField(followUpDraft || '', dek);
+  }
+  return out;
+}
+
+export function decryptDebriefDoc(doc, dek) {
+  if (!doc) return null;
+  return {
+    _id: doc._id,
+    userId: doc.userId,
+    jobId: doc.jobId || null,
+    company: doc.company,
+    role: doc.role,
+    roundName: doc.roundName || '',
+    interviewDate: doc.interviewDate,
+    outcome: doc.outcome || 'pending',
+    confidenceRating: doc.confidenceRating ?? 3,
+    interviewers: decryptJsonField(doc.interviewersEncrypted, dek, []),
+    questionsAsked: decryptJsonField(doc.questionsAskedEncrypted, dek, []),
+    wentWell: decryptField(doc.wentWellEncrypted, dek),
+    toImprove: decryptField(doc.toImproveEncrypted, dek),
+    notes: decryptField(doc.notesEncrypted, dek),
+    followUpDraft: decryptField(doc.followUpDraftEncrypted, dek),
+    createdAt: doc.createdAt,
+    updatedAt: doc.updatedAt,
+  };
+}
+
+export function encryptOfferFields(compensationObj, dek) {
+  return {
+    compensationEncrypted: encryptJsonField(compensationObj || {}, dek),
+  };
+}
+
+export function decryptOfferDoc(doc, dek) {
+  if (!doc) return null;
+  return {
+    _id: doc._id,
+    userId: doc.userId,
+    jobId: doc.jobId || null,
+    company: doc.company,
+    role: doc.role,
+    location: doc.location || '',
+    remotePolicy: doc.remotePolicy || 'hybrid',
+    currency: doc.currency || 'INR',
+    status: doc.status || 'evaluating',
+    decisionDeadline: doc.decisionDeadline || null,
+    compensation: decryptJsonField(doc.compensationEncrypted, dek, {}),
+    createdAt: doc.createdAt,
+    updatedAt: doc.updatedAt,
+  };
+}

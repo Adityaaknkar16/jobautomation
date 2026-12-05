@@ -3,11 +3,13 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { startRegistration } from '@simplewebauthn/browser';
 import {
   AlertOctagon,
+  Copy,
   Download,
   Fingerprint,
   KeyRound,
   Lock,
   Plus,
+  Puzzle,
   RefreshCw,
   Shield,
   ShieldAlert,
@@ -31,6 +33,12 @@ export function SecurityPage() {
   const [passkeyName, setPasskeyName] = useState('My Device Passkey');
   const [reauthNeeded, setReauthNeeded] = useState(false);
   const [reauthForm, setReauthForm] = useState({ password: '', code: '' });
+  const [extTokenForm, setExtTokenForm] = useState({
+    name: 'Chrome Extension',
+    ttlDays: 30,
+    scopes: ['read:profile', 'write:jobs', 'read:answers', 'ai:answer'],
+  });
+  const [createdExtToken, setCreatedExtToken] = useState('');
   const [statusMsg, setStatusMsg] = useState({ type: '', text: '' });
 
   const { data: sessionsData } = useQuery({
@@ -46,6 +54,11 @@ export function SecurityPage() {
   const { data: auditData } = useQuery({
     queryKey: ['account', 'audit-logs'],
     queryFn: () => api.get('/account/audit-logs'),
+  });
+
+  const { data: extTokensData } = useQuery({
+    queryKey: ['extension-tokens'],
+    queryFn: () => api.get('/extension-tokens'),
   });
 
   const privacyMutation = useMutation({
@@ -174,6 +187,30 @@ export function SecurityPage() {
       queryClient.invalidateQueries({ queryKey: ['auth', 'sessions'] });
       queryClient.invalidateQueries({ queryKey: ['account', 'audit-logs'] });
     },
+  });
+
+  const createExtTokenMutation = useMutation({
+    mutationFn: (payload) => api.post('/extension-tokens', payload),
+    onSuccess: (res) => {
+      setCreatedExtToken(res.token || '');
+      queryClient.invalidateQueries({ queryKey: ['extension-tokens'] });
+      queryClient.invalidateQueries({ queryKey: ['account', 'audit-logs'] });
+      setStatusMsg({
+        type: 'success',
+        text: 'Scoped Chrome Extension token created. Copy it now — it will never be displayed again.',
+      });
+    },
+    onError: (err) => setStatusMsg({ type: 'error', text: err.message }),
+  });
+
+  const revokeExtTokenMutation = useMutation({
+    mutationFn: (id) => api.delete(`/extension-tokens/${id}`),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['extension-tokens'] });
+      queryClient.invalidateQueries({ queryKey: ['account', 'audit-logs'] });
+      setStatusMsg({ type: 'success', text: 'Extension token revoked.' });
+    },
+    onError: (err) => setStatusMsg({ type: 'error', text: err.message }),
   });
 
   const verifyEmailMutation = useMutation({
@@ -602,6 +639,182 @@ export function SecurityPage() {
               Excel
             </button>
           </div>
+        </div>
+      </div>
+
+      {/* Chrome Extension Scoped API Tokens */}
+      <div className="card space-y-4 p-6">
+        <div>
+          <h2 className="flex items-center gap-2 text-base font-semibold text-slate-900 dark:text-white">
+            <Puzzle className="h-4 w-4 text-brand-600" />
+            <span>Chrome Extension API Tokens</span>
+          </h2>
+          <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+            Generate scoped Bearer tokens for the JobPilot Chrome Extension instead of sharing your
+            browser cookies or master password. Stored hashed in MongoDB and instantly revocable.
+          </p>
+        </div>
+
+        <div className="grid gap-3 sm:grid-cols-3">
+          <label className="block sm:col-span-2">
+            <span className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-400">
+              Token Label
+            </span>
+            <input
+              type="text"
+              value={extTokenForm.name}
+              onChange={(e) => setExtTokenForm((p) => ({ ...p, name: e.target.value }))}
+              placeholder="e.g. Work Laptop Chrome"
+              className="input-field"
+            />
+          </label>
+          <label className="block">
+            <span className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-400">
+              Expires In
+            </span>
+            <select
+              value={extTokenForm.ttlDays}
+              onChange={(e) =>
+                setExtTokenForm((p) => ({ ...p, ttlDays: Number(e.target.value) || 30 }))
+              }
+              className="input-field"
+            >
+              <option value={7}>7 days</option>
+              <option value={30}>30 days</option>
+              <option value={60}>60 days</option>
+              <option value={90}>90 days</option>
+            </select>
+          </label>
+        </div>
+
+        <div className="flex flex-wrap gap-3">
+          {[
+            { id: 'read:profile', label: 'Read Profile & Resumes (Autofill & Score)' },
+            { id: 'write:jobs', label: 'Save Jobs & Answer History' },
+            { id: 'read:answers', label: 'Read Saved Q&A' },
+            { id: 'ai:answer', label: 'Draft Screening Answers with AI' },
+          ].map((sc) => {
+            const checked = extTokenForm.scopes.includes(sc.id);
+            return (
+              <label
+                key={sc.id}
+                className="flex items-center gap-2 rounded-lg border border-slate-200 px-3 py-1.5 text-xs text-slate-700 dark:border-slate-800 dark:text-slate-300"
+              >
+                <input
+                  type="checkbox"
+                  checked={checked}
+                  onChange={(e) =>
+                    setExtTokenForm((p) => ({
+                      ...p,
+                      scopes: e.target.checked
+                        ? [...p.scopes, sc.id]
+                        : p.scopes.filter((x) => x !== sc.id),
+                    }))
+                  }
+                  className="h-3.5 w-3.5 rounded border-slate-300 text-brand-600 focus:ring-brand-500"
+                />
+                <span>{sc.label}</span>
+              </label>
+            );
+          })}
+        </div>
+
+        <div className="flex justify-end">
+          <button
+            type="button"
+            disabled={
+              !extTokenForm.name.trim() ||
+              extTokenForm.scopes.length === 0 ||
+              createExtTokenMutation.isPending
+            }
+            onClick={() => createExtTokenMutation.mutate(extTokenForm)}
+            className="btn-primary text-xs"
+          >
+            <Plus className="h-4 w-4" />
+            <span>
+              {createExtTokenMutation.isPending ? 'Generating...' : 'Generate Extension Token'}
+            </span>
+          </button>
+        </div>
+
+        {createdExtToken && (
+          <div className="space-y-2 rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200">
+            <p className="font-semibold">
+              Copy this token into the JobPilot Extension Options now (shown only once):
+            </p>
+            <div className="flex items-center justify-between gap-2">
+              <code className="break-all rounded bg-white px-2 py-1 font-mono text-xs text-slate-900 dark:bg-slate-900 dark:text-slate-100">
+                {createdExtToken}
+              </code>
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    await navigator.clipboard.writeText(createdExtToken);
+                    setStatusMsg({ type: 'success', text: 'Extension token copied to clipboard.' });
+                  } catch {
+                    setStatusMsg({ type: 'error', text: 'Copy failed; please copy manually.' });
+                  }
+                }}
+                className="btn-secondary shrink-0 px-2.5 py-1 text-xs"
+              >
+                <Copy className="h-3.5 w-3.5" />
+                <span>Copy</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        <div className="divide-y divide-slate-200 dark:divide-slate-800">
+          {(extTokensData?.tokens || []).length === 0 ? (
+            <p className="py-3 text-xs text-slate-500 dark:text-slate-400">
+              No extension tokens generated yet.
+            </p>
+          ) : (
+            (extTokensData?.tokens || []).map((t) => {
+              const isRevoked = Boolean(t.revokedAt);
+              const isExpired = !isRevoked && new Date(t.expiresAt) <= new Date();
+              return (
+                <div key={t._id} className="flex flex-wrap items-center justify-between gap-3 py-3 text-xs">
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-semibold text-slate-800 dark:text-slate-200">
+                        {t.name}
+                      </span>
+                      <code className="rounded bg-slate-100 px-1.5 py-0.5 text-[11px] text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                        {t.tokenPrefix}
+                      </code>
+                      <span
+                        className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                          isRevoked || isExpired
+                            ? 'bg-rose-50 text-rose-700 dark:bg-rose-950/40 dark:text-rose-300'
+                            : 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300'
+                        }`}
+                      >
+                        {isRevoked ? 'Revoked' : isExpired ? 'Expired' : 'Active'}
+                      </span>
+                    </div>
+                    <p className="text-slate-500 dark:text-slate-400">
+                      Scopes: {(t.scopes || []).join(', ')} · Expires:{' '}
+                      {new Date(t.expiresAt).toLocaleDateString()} · Last used:{' '}
+                      {t.lastUsedAt ? new Date(t.lastUsedAt).toLocaleString() : 'Never'}
+                    </p>
+                  </div>
+
+                  {!isRevoked && (
+                    <button
+                      type="button"
+                      onClick={() => revokeExtTokenMutation.mutate(t._id)}
+                      disabled={revokeExtTokenMutation.isPending}
+                      className="btn-secondary px-2.5 py-1 text-xs text-rose-600 dark:text-rose-400"
+                    >
+                      Revoke
+                    </button>
+                  )}
+                </div>
+              );
+            })
+          )}
         </div>
       </div>
 

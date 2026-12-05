@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>JobPilot Side Panel</title>
+    <link rel="stylesheet" href="extension.css" />
+  </head>
+  <body class="panel-body">
+    <div class="header">
+      <div>
+        <div class="brand">JobPilot Assistant</div>
+        <div id="panelConn" class="subtitle">Connecting...</div>
+      </div>
+      <div class="row">
+        <button id="refreshTabBtn" class="btn" type="button">Refresh Tab</button>
+        <button id="panelOptionsBtn" class="btn" type="button">Options</button>
+      </div>
+    </div>
+
+    <div id="panelAlert" class="alert hidden"></div>
+
+    <div class="tabs">
+      <button class="tab-btn active" data-tab="score" type="button">Score &amp; Save</button>
+      <button class="tab-btn" data-tab="autofill" type="button">Smart Autofill</button>
+      <button class="tab-btn" data-tab="qa" type="button">Q&amp;A + Conflicts</button>
+    </div>
+
+    <!-- TAB 1: SCORE & SAVE -->
+    <div id="tab-score">
+      <div class="card">
+        <div id="spJobTitle" style="font-weight: 700; font-size: 14px">No posting scanned yet</div>
+        <div id="spJobMeta" class="subtitle" style="margin-bottom: 10px"></div>
+
+        <div class="row" style="margin-bottom: 10px">
+          <button id="spAnalyzeBtn" class="btn" type="button">Re-Score Posting</button>
+          <button id="spSaveBtn" class="btn btn-primary" type="button" style="flex: 1">
+            Save to Tracker
+          </button>
+          <button id="spOverrideBtn" class="btn btn-danger hidden" type="button">Save Again</button>
+        </div>
+
+        <div id="spAnalysisCard" class="hidden">
+          <div class="row" style="margin-bottom: 8px">
+            <span id="spMatchPill" class="pill" style="background: #0f172a; color: #93c5fd"></span>
+            <span id="spVerdictPill" class="pill"></span>
+          </div>
+          <div style="font-size: 11px; font-weight: 700; margin-bottom: 4px">Top Verdict Reasons</div>
+          <ul id="spReasons" style="margin: 0 0 8px; padding-left: 16px; color: #cbd5e1; font-size: 12px"></ul>
+          <div id="spMissingBox" class="subtitle" style="margin-bottom: 8px"></div>
+          <div id="spFlagsBox" class="alert alert-warn hidden"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- TAB 2: SMART AUTOFILL -->
+    <div id="tab-autofill" class="hidden">
+      <div class="card">
+        <label class="label" for="spResumeSelect">Resume File Ready for Upload</label>
+        <div class="row" style="margin-bottom: 6px">
+          <select id="spResumeSelect" class="select" style="flex: 1"></select>
+          <button id="spDownloadResumeBtn" class="btn" type="button">Download</button>
+        </div>
+        <div class="subtitle">
+          Downloads your chosen resume file cleanly so you can drop it into the form's upload input.
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="row-between" style="margin-bottom: 8px">
+          <div style="font-weight: 700">Review Matched Form Fields</div>
+          <button id="spScanFieldsBtn" class="btn" type="button">Scan Form</button>
+        </div>
+        <div class="subtitle" style="margin-bottom: 10px">
+          Inspect and adjust values before clicking Fill. Passwords, hidden inputs, and sensitive IDs
+          are automatically skipped.
+        </div>
+        <div id="spFieldsContainer"></div>
+        <button id="spFillSelectedBtn" class="btn btn-primary" type="button" style="width: 100%">
+          Fill Checked Fields on Page (No Auto-Submit)
+        </button>
+      </div>
+    </div>
+
+    <!-- TAB 3: SCREENING Q&A + CONFLICTS + AI -->
+    <div id="tab-qa" class="hidden">
+      <div class="card">
+        <div class="row-between" style="margin-bottom: 6px">
+          <label class="label" for="spTextareaSelect" style="margin: 0">Target Form Question Field</label>
+          <button id="spScanQuestionsBtn" class="btn" type="button" style="padding: 4px 8px; font-size: 11px">
+            Detect Textareas
+          </button>
+        </div>
+        <select id="spTextareaSelect" class="select" style="margin-bottom: 8px"></select>
+
+        <label class="label" for="spQuestionInput">Screening Question Text</label>
+        <textarea
+          id="spQuestionInput"
+          class="textarea"
+          rows="2"
+          placeholder="Select a detected field above or paste the application question..."
+          style="margin-bottom: 8px"
+        ></textarea>
+
+        <div class="row" style="margin-bottom: 10px">
+          <button id="spSearchQaBtn" class="btn" type="button" style="flex: 1">
+            Search Saved Q&amp;A
+          </button>
+          <button id="spAiDraftBtn" class="btn btn-primary" type="button" style="flex: 1">
+            Draft with AI
+          </button>
+        </div>
+
+        <div id="spConflictBox" class="alert alert-warn hidden"></div>
+        <div id="spSavedMatches" style="margin-bottom: 8px"></div>
+
+        <label class="label" for="spAnswerDraft">Proposed Answer (Edit Before Inserting)</label>
+        <textarea
+          id="spAnswerDraft"
+          class="textarea"
+          rows="5"
+          placeholder="Answer suggestion will appear here..."
+          style="margin-bottom: 8px"
+        ></textarea>
+
+        <div class="row">
+          <button id="spInsertAnswerBtn" class="btn btn-primary" type="button" style="flex: 1">
+            Insert Into Page Field
+          </button>
+          <button id="spSaveHistoryBtn" class="btn" type="button">Log to History</button>
+        </div>
+      </div>
+    </div>
+
+    <script type="module" src="sidepanel.js"></script>
+  </body>
+</html>
