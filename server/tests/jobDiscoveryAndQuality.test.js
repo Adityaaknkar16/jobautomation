@@ -257,7 +257,7 @@ Disallow: /private/
     assert.equal(results.length, 2);
     assert.ok(results[0].matchScore >= results[1].matchScore);
     assert.ok(results[0].qualityFlags.some((f) => f.code === 'repeated_repost'));
-    assert.ok(['Apply', 'Borderline', 'Skip'].includes(results[0].verdict));
+    assert.ok(['Yes', 'Maybe', 'No'].includes(results[0].verdict));
   });
 
   it('generates safe search links without scraping for LinkedIn, Naukri, Indeed, Wellfound, and X', () => {

@@ -481,3 +481,61 @@ export function decryptOfferDoc(doc, dek) {
     updatedAt: doc.updatedAt,
   };
 }
+
+// --- Phase 6 & 7: Networking Contacts & Company Research Cards ---
+
+export function encryptContactFields({ name, email, phone, linkedinUrl, notes }, dek) {
+  const out = {};
+  if (name !== undefined) out.nameEncrypted = encryptField(name || '', dek);
+  if (email !== undefined) out.emailEncrypted = encryptField(email || '', dek);
+  if (phone !== undefined) out.phoneEncrypted = encryptField(phone || '', dek);
+  if (linkedinUrl !== undefined) out.linkedinUrlEncrypted = encryptField(linkedinUrl || '', dek);
+  if (notes !== undefined) out.notesEncrypted = encryptField(notes || '', dek);
+  return out;
+}
+
+export function decryptContactDoc(doc, dek) {
+  if (!doc) return null;
+  return {
+    _id: doc._id,
+    userId: doc.userId,
+    company: doc.company,
+    role: doc.role || '',
+    relationship: doc.relationship || 'recruiter',
+    referralStatus: doc.referralStatus || 'none',
+    outreachStatus: doc.outreachStatus || 'not_contacted',
+    linkedJobIds: Array.isArray(doc.linkedJobIds) ? doc.linkedJobIds : [],
+    lastContactedAt: doc.lastContactedAt || null,
+    nextFollowUpAt: doc.nextFollowUpAt || null,
+    followUpIntervalDays: doc.followUpIntervalDays ?? 7,
+    name: decryptField(doc.nameEncrypted, dek),
+    email: decryptField(doc.emailEncrypted, dek),
+    phone: decryptField(doc.phoneEncrypted, dek),
+    linkedinUrl: decryptField(doc.linkedinUrlEncrypted, dek),
+    notes: decryptField(doc.notesEncrypted, dek),
+    createdAt: doc.createdAt,
+    updatedAt: doc.updatedAt,
+  };
+}
+
+export function encryptCompanyResearchFields(cardObj, dek) {
+  return {
+    cardEncrypted: encryptJsonField(cardObj || {}, dek),
+  };
+}
+
+export function decryptCompanyResearchDoc(doc, dek) {
+  if (!doc) return null;
+  return {
+    _id: doc._id,
+    userId: doc.userId,
+    jobId: doc.jobId || null,
+    company: doc.company,
+    role: doc.role || '',
+    provider: doc.provider || 'local',
+    model: doc.model || 'deterministic',
+    card: decryptJsonField(doc.cardEncrypted, dek, {}),
+    createdAt: doc.createdAt,
+    updatedAt: doc.updatedAt,
+  };
+}

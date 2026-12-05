@@ -32,6 +32,8 @@ import { InterviewPrep } from '../../models/InterviewPrep.js';
 import { MockInterviewSession } from '../../models/MockInterviewSession.js';
 import { InterviewDebrief } from '../../models/InterviewDebrief.js';
 import { Offer } from '../../models/Offer.js';
+import { Contact } from '../../models/Contact.js';
+import { CompanyResearch } from '../../models/CompanyResearch.js';
 import { clearSessionCookies, requireAuth } from '../../middleware/auth.js';
 import { validate } from '../../middleware/validate.js';
 import { ApiError } from '../../utils/apiError.js';
@@ -54,6 +56,8 @@ import {
   decryptMockSessionDoc,
   decryptDebriefDoc,
   decryptOfferDoc,
+  decryptContactDoc,
+  decryptCompanyResearchDoc,
   decryptProfileDoc,
   decryptResumeDoc,
   decryptSavedAnswerDoc,
@@ -340,6 +344,39 @@ router.post(
       await off.save();
     }
 
+    const contacts = await Contact.find({ userId: req.user.id });
+    for (const c of contacts) {
+      for (const f of [
+        'nameEncrypted',
+        'emailEncrypted',
+        'phoneEncrypted',
+        'linkedinUrlEncrypted',
+        'notesEncrypted',
+      ]) {
+        if (c[f]) c[f] = rotateFieldCiphertext(c[f], oldDek, newDek);
+      }
+      await c.save();
+    }
+
+    const companyCards = await CompanyResearch.find({ userId: req.user.id });
+    for (const cc of companyCards) {
+      if (cc.cardEncrypted) {
+        cc.cardEncrypted = rotateFieldCiphertext(cc.cardEncrypted, oldDek, newDek);
+      }
+      await cc.save();
+    }
+
+    const oauthTokens = await OAuthToken.find({ userId: req.user.id });
+    for (const ot of oauthTokens) {
+      if (ot.accessTokenEncrypted) {
+        ot.accessTokenEncrypted = rotateFieldCiphertext(ot.accessTokenEncrypted, oldDek, newDek);
+      }
+      if (ot.refreshTokenEncrypted) {
+        ot.refreshTokenEncrypted = rotateFieldCiphertext(ot.refreshTokenEncrypted, oldDek, newDek);
+      }
+      await ot.save();
+    }
+
     await recordAuditLog({
       userId: req.user.id,
       action: 'DATA_KEY_ROTATED',
@@ -377,6 +414,8 @@ router.get(
       mockDocs,
       debriefDocs,
       offerDocs,
+      contactDocs,
+      researchDocs,
     ] = await Promise.all([
       Profile.findOne({ userId: req.user.id }).lean(),
       Resume.find({ userId: req.user.id }).lean(),
@@ -395,6 +434,8 @@ router.get(
       MockInterviewSession.find({ userId: req.user.id }).lean(),
       InterviewDebrief.find({ userId: req.user.id }).lean(),
       Offer.find({ userId: req.user.id }).lean(),
+      Contact.find({ userId: req.user.id }).lean(),
+      CompanyResearch.find({ userId: req.user.id }).lean(),
     ]);
 
     const exportPayload = {
@@ -422,6 +463,8 @@ router.get(
       mockInterviews: mockDocs.map((d) => decryptMockSessionDoc(d, req.userDek)),
       interviewDebriefs: debriefDocs.map((d) => decryptDebriefDoc(d, req.userDek)),
       offers: offerDocs.map((d) => decryptOfferDoc(d, req.userDek)),
+      contacts: contactDocs.map((d) => decryptContactDoc(d, req.userDek)),
+      companyResearch: researchDocs.map((d) => decryptCompanyResearchDoc(d, req.userDek)),
     };
 
     await recordAuditLog({
@@ -548,6 +591,8 @@ router.delete(
       MockInterviewSession.deleteMany({ userId: req.user.id }),
       InterviewDebrief.deleteMany({ userId: req.user.id }),
       Offer.deleteMany({ userId: req.user.id }),
+      Contact.deleteMany({ userId: req.user.id }),
+      CompanyResearch.deleteMany({ userId: req.user.id }),
       User.deleteOne({ _id: req.user.id }),
     ]);
 

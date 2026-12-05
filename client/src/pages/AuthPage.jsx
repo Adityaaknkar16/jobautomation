@@ -1,5 +1,15 @@
 import { useEffect, useState } from 'react';
-import { Briefcase, Fingerprint, KeyRound, Moon, ShieldAlert, ShieldCheck, Sun } from 'lucide-react';
+import {
+  Briefcase,
+  Eye,
+  EyeOff,
+  Fingerprint,
+  KeyRound,
+  Moon,
+  ShieldAlert,
+  ShieldCheck,
+  Sun,
+} from 'lucide-react';
 import { useAuth } from '../context/AuthContext.jsx';
 import { useTheme } from '../context/ThemeContext.jsx';
 import { api } from '../lib/api.js';
@@ -9,6 +19,7 @@ export function AuthPage() {
   const { theme, toggleTheme } = useTheme();
   const [mode, setMode] = useState('login'); // login | register | 2fa | forgot | reset | panic_alert
   const [form, setForm] = useState({ name: '', email: '', password: '', token: '', code: '' });
+  const [showPassword, setShowPassword] = useState(false);
   const [tempToken, setTempToken] = useState('');
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
@@ -119,6 +130,7 @@ export function AuthPage() {
                 type="button"
                 onClick={() => {
                   setMode('login');
+                  setShowPassword(false);
                   setError('');
                 }}
                 className={`rounded-md py-2 text-sm font-medium transition ${
@@ -133,6 +145,7 @@ export function AuthPage() {
                 type="button"
                 onClick={() => {
                   setMode('register');
+                  setShowPassword(false);
                   setError('');
                 }}
                 className={`rounded-md py-2 text-sm font-medium transition ${
@@ -277,19 +290,34 @@ export function AuthPage() {
                     <label className="mb-1.5 block text-xs font-medium text-slate-700 dark:text-slate-300">
                       {mode === 'reset' ? 'New Password' : 'Password'}
                     </label>
-                    <input
-                      type="password"
-                      required
-                      minLength={mode === 'login' ? 1 : 10}
-                      value={form.password}
-                      onChange={(e) => setForm({ ...form, password: e.target.value })}
-                      placeholder={
-                        mode === 'login'
-                          ? 'Enter your password'
-                          : 'Min 10 chars with upper, lower, number/symbol'
-                      }
-                      className="input-field"
-                    />
+                    <div className="relative">
+                      <input
+                        type={showPassword ? 'text' : 'password'}
+                        required
+                        minLength={mode === 'login' ? 1 : 10}
+                        value={form.password}
+                        onChange={(e) => setForm({ ...form, password: e.target.value })}
+                        placeholder={
+                          mode === 'login'
+                            ? 'Enter your password'
+                            : 'Min 10 chars with upper, lower, number/symbol'
+                        }
+                        className="input-field pr-10"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowPassword((prev) => !prev)}
+                        className="absolute inset-y-0 right-0 flex items-center px-3 text-slate-400 transition hover:text-slate-700 dark:hover:text-slate-200"
+                        aria-label={showPassword ? 'Hide password' : 'Show password'}
+                        aria-pressed={showPassword}
+                      >
+                        {showPassword ? (
+                          <EyeOff className="h-4 w-4" />
+                        ) : (
+                          <Eye className="h-4 w-4" />
+                        )}
+                      </button>
+                    </div>
                   </div>
                 )}
 
@@ -342,6 +370,7 @@ export function AuthPage() {
                 type="button"
                 onClick={() => {
                   setMode('login');
+                  setShowPassword(false);
                   setError('');
                 }}
                 className="text-xs font-medium text-brand-600 hover:underline dark:text-brand-400"

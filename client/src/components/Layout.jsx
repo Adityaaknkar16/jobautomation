@@ -4,6 +4,7 @@ import {
   Bell,
   Briefcase,
   Coins,
+  Compass,
   FileText,
   GraduationCap,
   Kanban,
@@ -19,6 +20,7 @@ import {
   Sparkles,
   Sun,
   User,
+  Users,
   X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.jsx';
@@ -32,8 +34,10 @@ const NAV_ITEMS = [
   { to: '/resume', label: 'Resumes & ATS', icon: FileText },
   { to: '/tailor', label: 'Resume Tailor', icon: Sparkles },
   { to: '/outreach', label: 'Emails & Snippets', icon: Mail },
+  { to: '/networking', label: 'Networking', icon: Users },
   { to: '/interview-prep', label: 'Interview Prep', icon: GraduationCap },
   { to: '/offers', label: 'Offers & Comp', icon: Scale },
+  { to: '/growth', label: 'Research & Sync', icon: Compass },
   { to: '/profile', label: 'Profile & Q&A', icon: User },
   { to: '/settings', label: 'AI Keys & Rules', icon: Sliders },
   { to: '/spending', label: 'AI Spending', icon: Coins },

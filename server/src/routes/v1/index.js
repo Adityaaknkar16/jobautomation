@@ -23,6 +23,9 @@ import interviewPrepRoutes from './interviewPrep.routes.js';
 import mockInterviewsRoutes from './mockInterviews.routes.js';
 import debriefsRoutes from './debriefs.routes.js';
 import offersRoutes from './offers.routes.js';
+import contactsRoutes from './contacts.routes.js';
+import growthRoutes from './growth.routes.js';
+import googleOAuthRoutes from './googleOAuth.routes.js';
 
 const router = express.Router();
 
@@ -63,5 +66,13 @@ router.use('/interview-prep', interviewPrepRoutes);
 router.use('/mock-interviews', mockInterviewsRoutes);
 router.use('/debriefs', debriefsRoutes);
 router.use('/offers', offersRoutes);
+router.use('/contacts', contactsRoutes);
+router.use('/growth', growthRoutes);
+router.use('/google', googleOAuthRoutes);
+// Alias supporting default GOOGLE_REDIRECT_URI in .env.example (/api/v1/gmail/callback)
+router.get('/gmail/callback', (req, res) => {
+  const qs = new URLSearchParams(req.query).toString();
+  return res.redirect(307, `/api/v1/google/callback${qs ? `?${qs}` : ''}`);
+});
 
 export default router;

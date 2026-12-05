@@ -31,6 +31,9 @@ const PLATFORM_OPTIONS = [
 ];
 
 const VERDICT_BADGE_STYLES = {
+  Yes: 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-300',
+  Maybe: 'border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-300',
+  No: 'border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-300',
   Apply:
     'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-300',
   Borderline:
@@ -412,7 +415,7 @@ export function DiscoveryPage() {
               {filteredInboxJobs.map((job) => {
                 const safeLink = isSafeHttpUrl(job.link);
                 const verdictStyle =
-                  VERDICT_BADGE_STYLES[job.verdict] || VERDICT_BADGE_STYLES.Borderline;
+                  VERDICT_BADGE_STYLES[job.verdict] || VERDICT_BADGE_STYLES.Maybe;
                 const isExpanded = expandedJobId === job._id;
 
                 return (
@@ -471,7 +474,7 @@ export function DiscoveryPage() {
                           className={`rounded-lg border px-3 py-1.5 text-center ${verdictStyle}`}
                         >
                           <p className="text-[10px] font-semibold uppercase opacity-80">Verdict</p>
-                          <p className="text-sm font-bold">{job.verdict || 'Borderline'}</p>
+                          <p className="text-sm font-bold">{job.verdict || 'Maybe'}</p>
                         </div>
                       </div>
                     </div>

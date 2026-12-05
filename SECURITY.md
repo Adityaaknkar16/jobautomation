@@ -16,7 +16,8 @@ JobPilot assumes that any single layer—including a database dump or stolen ses
   - Phase 2 models: `ApiKeySecret` (encrypted API keys), `Resume` tailored versions, `EmailDraft`, `CoverLetterSnippet`, `JobSnapshot`, and `AnswerHistory`.
   - Phase 3 models: `DiscoveredJob` (link & description encrypted), `ForwardingInboxConfig` (address local token encrypted + token hashed), and `InboundEmailEvent` (sender, subject, sanitized plain-text body encrypted).
   - Phase 4 models: `ExtensionToken` (scoped SHA-256 hashed Bearer tokens `jp_ext_...` with expiration and instant revocation; never stored in plaintext).
-  - Upcoming phases: OAuth tokens, contacts, and salary offers.
+  - Phase 5 models: `InterviewPrep` (prep kits encrypted), `MockInterviewSession` (conversation transcript & rubric feedback encrypted), `InterviewDebrief` (interviewers, questions asked, private reflections, and follow-up drafts encrypted), and `Offer` (base salary, signing/annual bonuses, equity grants, tax/COL assumptions, and notes encrypted inside `compensationEncrypted` — zero compensation figures stored in plaintext).
+  - Phase 6 & 7 models: `Contact` (name, email, phone, LinkedIn URL, and notes encrypted), `CompanyResearch` (research briefing cards encrypted), and `OAuthToken` (Google access and refresh tokens DEK-encrypted at rest).
 
 ## 3. Authentication & Session Security
 - **Password Hashing:** `argon2id` (`memoryCost: 65536, timeCost: 3`) with a 10+ character complexity policy and breached-password checks (`server/src/utils/passwordPolicy.js`).
@@ -43,6 +44,10 @@ JobPilot assumes that any single layer—including a database dump or stolen ses
   - Authenticates exclusively via scoped, revocable, expiring `Bearer jp_ext_...` tokens (`read:profile`, `write:jobs`, `read:answers`, `ai:answer`) kept in `chrome.storage.local` (never `chrome.storage.sync`), cleanly separated from web session cookies.
   - All Shadow DOM Score Overlay and Side Panel text uses `textContent` DOM nodes (zero `innerHTML`) to prevent DOM XSS from untrusted postings; autofill skips `password`, `hidden`, `file`, bank, payment, and tax/government ID fields and never clicks Submit buttons.
   - Production CORS allows a `chrome-extension://<id>` origin only when explicitly listed in `EXTRA_ALLOWED_ORIGINS`.
+- **Google OAuth Least-Privilege & Login-CSRF (`server/src/services/googleOAuthService.js`, `server/src/routes/v1/googleOAuth.routes.js`):**
+  - Strictly requests `https://www.googleapis.com/auth/gmail.compose` (Gmail drafts only — never sends mail and never requests broad inbox read scopes) and `https://www.googleapis.com/auth/calendar.events`.
+  - Binds signed 10-minute `state` JWT tokens to an `httpOnly` `jp_oauth_state` nonce cookie validated in constant time on callback to prevent Login-CSRF.
+  - Sanitizes `To` and `Subject` headers against `\r\n` CRLF header injection before encoding RFC 2822 Gmail drafts, routes all token/API calls through SSRF host-allow-listed `safeFetch` (`oauth2.googleapis.com`, `gmail.googleapis.com`, `www.googleapis.com`), and revokes tokens upstream on disconnect or Panic Lockdown.
 - **Logging & Redaction:** `pino` redacts auth headers, cookies, passwords, keys, resume text, JD text, notes, and PII.
 - **Tenant Isolation:** Every database query is explicitly scoped by `userId`.
 
