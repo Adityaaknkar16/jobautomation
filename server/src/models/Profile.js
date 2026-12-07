@@ -26,6 +26,7 @@ const profileSchema = new mongoose.Schema(
     currentCompany: { type: String, trim: true, default: '' },
     currentTitle: { type: String, trim: true, default: '' },
     totalExperience: { type: Number, min: 0, max: 60, default: 0 },
+    isFresher: { type: Boolean, default: false },
     noticePeriod: { type: String, trim: true, default: '' },
     education: { type: String, trim: true, default: '' },
     college: { type: String, trim: true, default: '' },

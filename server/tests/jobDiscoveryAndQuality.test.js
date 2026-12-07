@@ -1,12 +1,22 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import mongoose from 'mongoose';
 import { safeFetch } from '../src/utils/ssrf.js';
+import { evaluateShouldIApply } from '../src/services/applyVerdict.js';
 import { analyzeJobQualityFlags } from '../src/services/jobQualityFlags.js';
+import { Profile } from '../src/models/Profile.js';
+import { Resume } from '../src/models/Resume.js';
+import { DealbreakerConfig } from '../src/models/DealbreakerConfig.js';
+import { DiscoveredJob } from '../src/models/DiscoveredJob.js';
+import { encryptField, generateDataKey } from '../src/utils/encryption.js';
+import { encryptDiscoveredJobFields, encryptResumeFields } from '../src/services/fieldCrypto.js';
 import {
   balanceJobsAcrossPlatforms,
   buildJobBoardSearchLinks,
   fetchJobsForSource,
   filterDedupeAndScoreJobs,
+  inferDiscoveredJobTaxonomy,
+  isFresherFriendlyJob,
   isPathAllowedByRobots,
   normalizeCompanySlug,
   parseArbeitnowJobs,
@@ -23,6 +33,7 @@ import {
   parseWeWorkRemotelyRss,
   parseWorkableJobs,
   parseWorkingNomadsJobs,
+  rescoreInboxForUser,
 } from '../src/services/jobDiscovery.js';
 
 describe('Phase 3 job quality flags & public discovery service', () => {
@@ -501,5 +512,217 @@ Disallow: /private/
     assert.ok(tier0Platforms.includes('hn_hiring'));
     assert.ok(tier0Platforms.includes('arbeitnow'));
     assert.ok(tier0Platforms.includes('himalayas'));
+  });
+
+  it('supports Fresher / Entry-Level job filtering, fresher search links, and fresher apply verdicts', () => {
+    assert.equal(
+      isFresherFriendlyJob({
+        title: 'Software Developer Intern / Fresher (Full Stack)',
+        description: '0-1 years experience in React and Node.js.',
+      }),
+      true
+    );
+    assert.equal(
+      isFresherFriendlyJob({
+        title: 'Senior Staff Backend Engineer',
+        description: 'Requires 6+ years of distributed systems experience.',
+      }),
+      false
+    );
+
+    const fresherLinks = buildJobBoardSearchLinks({
+      role: 'Software Developer',
+      city: 'Pune',
+      fresher: true,
+    });
+    const linkedin = fresherLinks.find((l) => l.platform === 'LinkedIn');
+    const naukri = fresherLinks.find((l) => l.platform === 'Naukri');
+    assert.match(linkedin.url, /f_E=1%2C2/);
+    assert.match(naukri.url, /experience=0/);
+
+    const entryVerdict = evaluateShouldIApply({
+      job: {
+        company: 'StartupLabs',
+        title: 'Junior Software Developer (Fresher)',
+        location: 'Remote',
+        jdText: 'Entry-level developer using Java, React, and Node.js.',
+        matchScore: 80,
+      },
+      profile: { totalExperience: 0, isFresher: true, skills: ['Java', 'React', 'Node.js'] },
+      masterResumeText: 'Java React Node.js',
+    });
+    assert.equal(entryVerdict.verdict, 'Yes');
+
+    const seniorVerdict = evaluateShouldIApply({
+      job: {
+        company: 'MegaCorp',
+        title: 'Senior Principal Architect',
+        location: 'Remote',
+        jdText: 'Architecture leadership in Java.',
+        matchScore: 70,
+      },
+      profile: { totalExperience: 0, isFresher: true, skills: ['Java'] },
+      masterResumeText: 'Java',
+    });
+    assert.ok(seniorVerdict.checks.expScore <= 30);
+    assert.ok(seniorVerdict.topReasons.some((r) => /Fresher Mode/i.test(r)));
+  });
+
+  it('classifies India WFO, India remote, other-country WFO, worldwide remote, and internships accurately', async () => {
+    const indiaWfo = inferDiscoveredJobTaxonomy({
+      title: 'Software Development Engineer Intern',
+      location: 'Bengaluru, India',
+      workplaceType: 'on-site',
+      commitment: 'Intern',
+      description: 'Join our Bengaluru office to build APIs.',
+    });
+    assert.equal(indiaWfo.jobType, 'internship');
+    assert.equal(indiaWfo.workMode, 'wfo');
+    assert.equal(indiaWfo.region, 'india');
+
+    const worldwideRemote = inferDiscoveredJobTaxonomy({
+      title: 'Full Stack Engineer',
+      location: 'Worldwide',
+      description: 'Work from anywhere globally.',
+    });
+    assert.equal(worldwideRemote.jobType, 'full_time');
+    assert.equal(worldwideRemote.workMode, 'remote');
+    assert.equal(worldwideRemote.region, 'worldwide');
+
+    const europeWfo = inferDiscoveredJobTaxonomy({
+      title: 'Backend Engineer',
+      location: 'Berlin, Germany',
+      description: 'On-site engineering team in Berlin.',
+    });
+    assert.equal(europeWfo.workMode, 'wfo');
+    assert.equal(europeWfo.region, 'other_countries');
+
+    const requestedUrls = [];
+    const mockFetch = async (url) => {
+      requestedUrls.push(url);
+      if (url.endsWith('/robots.txt')) {
+        return { ok: true, status: 200, text: '' };
+      }
+      return { ok: true, status: 200, text: JSON.stringify({ results: [] }) };
+    };
+
+    await fetchJobsForSource(
+      { platform: 'themuse', companyIdentifier: 'internships' },
+      { fetchImpl: mockFetch }
+    );
+    await fetchJobsForSource(
+      { platform: 'themuse', companyIdentifier: 'india' },
+      { fetchImpl: mockFetch }
+    );
+
+    assert.ok(requestedUrls.some((u) => u.includes('level=Internship')));
+    assert.ok(requestedUrls.some((u) => u.includes('Bengaluru')));
+
+    const indiaVerdict = evaluateShouldIApply({
+      job: {
+        company: 'Postman',
+        title: 'Software Engineer',
+        location: 'Bengaluru, India',
+        jdText: 'Java and Node.js backend service.',
+        matchScore: 80,
+      },
+      profile: { country: 'India', city: 'Pune', willingToRelocate: true, totalExperience: 0, isFresher: true, skills: ['Java', 'Node.js'] },
+      masterResumeText: 'Java Node.js',
+    });
+    assert.equal(indiaVerdict.checks.locationScore, 100);
+
+    const globalRelocVerdict = evaluateShouldIApply({
+      job: {
+        company: 'EuroCorp',
+        title: 'Junior Software Developer',
+        location: 'Berlin, Germany',
+        jdText: 'TypeScript React role with relocation.',
+        matchScore: 78,
+      },
+      profile: { country: 'India', willingToRelocate: true, totalExperience: 0, isFresher: true, skills: ['TypeScript', 'React'] },
+      masterResumeText: 'TypeScript React',
+    });
+    assert.equal(globalRelocVerdict.checks.locationScore, 85);
+  });
+
+  it('re-scores existing 0% inbox jobs once a Master Resume and Profile are updated', async () => {
+    const userId = new mongoose.Types.ObjectId();
+    const dek = generateDataKey();
+    const jobId = new mongoose.Types.ObjectId();
+
+    const origProfileFindOne = Profile.findOne;
+    const origResumeFindOne = Resume.findOne;
+    const origDealFindOne = DealbreakerConfig.findOne;
+    const origDiscFind = DiscoveredJob.find;
+    const origDiscBulkWrite = DiscoveredJob.bulkWrite;
+
+    let capturedOps = [];
+    const wrapChain = (val) => ({ lean: async () => val });
+
+    try {
+      Profile.findOne = () =>
+        wrapChain({
+          userId,
+          name: 'Alex',
+          countryEncrypted: encryptField('India', dek),
+          skills: ['Java', 'Node.js', 'React', 'MongoDB'],
+          isFresher: true,
+          totalExperience: 0,
+        });
+      Resume.findOne = () =>
+        wrapChain({
+          userId,
+          isMaster: true,
+          ...encryptResumeFields(
+            {
+              rawText: 'Software Developer with Java, Node.js, React, MongoDB, Express.',
+              structured: {},
+            },
+            dek
+          ),
+        });
+      DealbreakerConfig.findOne = () => wrapChain(null);
+      DiscoveredJob.find = () =>
+        wrapChain([
+          {
+            _id: jobId,
+            userId,
+            platform: 'greenhouse',
+            company: 'Postman',
+            title: 'Software Engineer Intern',
+            matchScore: 0,
+            verdict: 'No',
+            qualityFlags: [],
+            ...encryptDiscoveredJobFields(
+              {
+                link: 'https://boards.greenhouse.io/postman/jobs/999',
+                location: 'Bengaluru, India',
+                description: 'Looking for Java, Node.js, React, and MongoDB.',
+              },
+              dek
+            ),
+          },
+        ]);
+      DiscoveredJob.bulkWrite = async (ops) => {
+        capturedOps = ops;
+        return { modifiedCount: ops.length };
+      };
+
+      const res = await rescoreInboxForUser({ userId, userDek: dek });
+      assert.equal(res.totalChecked, 1);
+      assert.equal(res.updatedCount, 1);
+      const setPayload = capturedOps[0].updateOne.update.$set;
+      assert.ok(setPayload.matchScore >= 75);
+      assert.equal(setPayload.verdict, 'Yes');
+      assert.equal(setPayload.workMode, 'wfo');
+      assert.equal(setPayload.jobType, 'internship');
+      assert.equal(setPayload.region, 'india');
+    } finally {
+      Profile.findOne = origProfileFindOne;
+      Resume.findOne = origResumeFindOne;
+      DealbreakerConfig.findOne = origDealFindOne;
+      DiscoveredJob.find = origDiscFind;
+      DiscoveredJob.bulkWrite = origDiscBulkWrite;
+    }
   });
 });

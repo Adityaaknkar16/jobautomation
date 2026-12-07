@@ -1,6 +1,18 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertTriangle, Check, Pencil, Plus, Save, Search, Trash2, X } from 'lucide-react';
+import {
+  AlertTriangle,
+  Check,
+  FileText,
+  GraduationCap,
+  Pencil,
+  Plus,
+  Save,
+  Search,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react';
 import { api } from '../lib/api.js';
 
 const EMPTY_PROFILE = {
@@ -17,6 +29,7 @@ const EMPTY_PROFILE = {
   currentCompany: '',
   currentTitle: '',
   totalExperience: 0,
+  isFresher: false,
   noticePeriod: '',
   currentCTC: '',
   expectedCTC: '',
@@ -37,9 +50,12 @@ const EMPTY_QA = {
 
 export function ProfilePage() {
   const queryClient = useQueryClient();
+  const resumeInputRef = useRef(null);
   const [form, setForm] = useState(EMPTY_PROFILE);
   const [skillInput, setSkillInput] = useState('');
   const [profileMsg, setProfileMsg] = useState({ type: '', text: '' });
+  const [overwriteOnImport, setOverwriteOnImport] = useState(false);
+  const [saveAsMasterOnImport, setSaveAsMasterOnImport] = useState(true);
 
   const [qaForm, setQaForm] = useState(EMPTY_QA);
   const [editingQaId, setEditingQaId] = useState(null);
@@ -73,6 +89,7 @@ export function ProfilePage() {
         ...p,
         graduationYear: p.graduationYear ?? '',
         totalExperience: p.totalExperience ?? 0,
+        isFresher: Boolean(p.isFresher),
         skills: Array.isArray(p.skills) ? p.skills : [],
       });
     }
@@ -83,6 +100,7 @@ export function ProfilePage() {
     onSuccess: (res) => {
       queryClient.setQueryData(['profile'], res);
       queryClient.invalidateQueries({ queryKey: ['auth', 'me'] });
+      queryClient.invalidateQueries({ queryKey: ['discover', 'inbox'] });
       setProfileMsg({ type: 'success', text: 'Profile saved successfully.' });
     },
     onError: (err) => {
@@ -92,6 +110,79 @@ export function ProfilePage() {
       setProfileMsg({ type: 'error', text: detail || 'Failed to save profile.' });
     },
   });
+
+  const importResumeMutation = useMutation({
+    mutationFn: ({ file = null, useMasterResume = false }) => {
+      if (file) {
+        const fd = new FormData();
+        fd.append('file', file);
+        fd.append('overwriteExisting', String(overwriteOnImport));
+        fd.append('alsoSaveMasterResume', String(saveAsMasterOnImport));
+        fd.append('saveToProfile', 'true');
+        return api.post('/profile/import-resume', fd);
+      }
+      return api.post('/profile/import-resume', {
+        useMasterResume,
+        overwriteExisting: overwriteOnImport,
+        saveToProfile: true,
+      });
+    },
+    onSuccess: (res) => {
+      if (res?.profile) {
+        const p = res.profile;
+        queryClient.setQueryData(['profile'], { profile: p });
+        setForm({
+          ...EMPTY_PROFILE,
+          ...p,
+          graduationYear: p.graduationYear ?? '',
+          totalExperience: p.totalExperience ?? 0,
+          isFresher: Boolean(p.isFresher),
+          skills: Array.isArray(p.skills) ? p.skills : [],
+        });
+      }
+      queryClient.invalidateQueries({ queryKey: ['auth', 'me'] });
+      queryClient.invalidateQueries({ queryKey: ['discover', 'inbox'] });
+      if (res?.masterResumeSaved) {
+        queryClient.invalidateQueries({ queryKey: ['resumes'] });
+        queryClient.invalidateQueries({ queryKey: ['resumes', 'master'] });
+      }
+      const filledKeys = Object.keys(res?.updates || {});
+      const rescoredCount = res?.inboxRescored?.updatedCount || 0;
+      setProfileMsg({
+        type: 'success',
+        text:
+          filledKeys.length > 0
+            ? `Autofilled & saved ${filledKeys.length} profile field(s) from resume (${filledKeys.join(', ')})${
+                res?.masterResumeSaved ? ' and updated Master Resume for job matching' : ''
+              }${rescoredCount > 0 ? ` — re-scored ${rescoredCount} inbox job(s)` : ''}.`
+            : 'Resume parsed cleanly. Existing filled fields were kept unchanged (enable "Overwrite filled fields" to replace them).',
+      });
+    },
+    onError: (err) => {
+      setProfileMsg({
+        type: 'error',
+        text: err.message || 'Could not parse uploaded resume. Ensure it is a valid PDF or DOCX.',
+      });
+    },
+  });
+
+  const handleResumeFileChange = (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setProfileMsg({ type: '', text: '' });
+    importResumeMutation.mutate({ file });
+  };
+
+  const applyFresherPreset = () => {
+    setForm((prev) => ({
+      ...prev,
+      isFresher: true,
+      totalExperience: 0,
+      noticePeriod: prev.noticePeriod || 'Immediate',
+      currentTitle: prev.currentTitle || 'Software Developer (Fresher)',
+    }));
+  };
 
   const saveQaMutation = useMutation({
     mutationFn: ({ id, payload }) =>
@@ -218,23 +309,80 @@ export function ProfilePage() {
 
       {/* Candidate Profile Form */}
       <form onSubmit={handleProfileSubmit} className="card space-y-6 p-6">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-4 dark:border-slate-800">
-          <div>
-            <h2 className="text-base font-semibold text-slate-900 dark:text-white">
-              Candidate Profile
-            </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              One profile per account. Used for autofill and resume/email context.
-            </p>
+        <div className="space-y-3 border-b border-slate-200 pb-4 dark:border-slate-800">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-base font-semibold text-slate-900 dark:text-white">
+                Candidate Profile
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                One profile per account. Used for autofill, fresher job filtering, and resume/email context.
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                ref={resumeInputRef}
+                type="file"
+                accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                onChange={handleResumeFileChange}
+                className="hidden"
+              />
+              <button
+                type="button"
+                onClick={() => resumeInputRef.current?.click()}
+                disabled={importResumeMutation.isPending}
+                className="btn-secondary"
+              >
+                <Upload className="h-4 w-4 text-brand-600" />
+                <span>
+                  {importResumeMutation.isPending ? 'Parsing Resume...' : 'Upload Resume & Autofill'}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setProfileMsg({ type: '', text: '' });
+                  importResumeMutation.mutate({ useMasterResume: true });
+                }}
+                disabled={importResumeMutation.isPending}
+                className="btn-secondary px-3 text-xs"
+                title="Extract details from your already-saved Master Resume"
+              >
+                <FileText className="h-3.5 w-3.5" />
+                <span>Fill from Master</span>
+              </button>
+              <button
+                type="submit"
+                disabled={saveProfileMutation.isPending}
+                className="btn-primary"
+              >
+                <Save className="h-4 w-4" />
+                <span>{saveProfileMutation.isPending ? 'Saving...' : 'Save profile'}</span>
+              </button>
+            </div>
           </div>
-          <button
-            type="submit"
-            disabled={saveProfileMutation.isPending}
-            className="btn-primary"
-          >
-            <Save className="h-4 w-4" />
-            <span>{saveProfileMutation.isPending ? 'Saving...' : 'Save profile'}</span>
-          </button>
+
+          <div className="flex flex-wrap items-center gap-5 text-xs text-slate-600 dark:text-slate-400">
+            <label className="inline-flex cursor-pointer items-center gap-1.5">
+              <input
+                type="checkbox"
+                checked={saveAsMasterOnImport}
+                onChange={(e) => setSaveAsMasterOnImport(e.target.checked)}
+                className="h-3.5 w-3.5 rounded border-slate-300 text-brand-600 focus:ring-brand-500"
+              />
+              <span>Also save uploaded file as Master Resume (unlocks job match % scores)</span>
+            </label>
+            <label className="inline-flex cursor-pointer items-center gap-1.5">
+              <input
+                type="checkbox"
+                checked={overwriteOnImport}
+                onChange={(e) => setOverwriteOnImport(e.target.checked)}
+                className="h-3.5 w-3.5 rounded border-slate-300 text-brand-600 focus:ring-brand-500"
+              />
+              <span>Overwrite existing non-empty fields on upload</span>
+            </label>
+          </div>
         </div>
 
         {profileMsg.text && (
@@ -357,24 +505,53 @@ export function ProfilePage() {
 
         {/* Work & Compensation */}
         <div>
-          <h3 className="mb-3 text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-            Experience & Availability
-          </h3>
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+              Experience & Availability
+            </h3>
+            <div className="flex flex-wrap items-center gap-3">
+              <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-brand-200 bg-brand-50/70 px-3 py-1 text-xs font-medium text-brand-800 dark:border-brand-900/60 dark:bg-brand-950/40 dark:text-brand-200">
+                <input
+                  type="checkbox"
+                  checked={Boolean(form.isFresher)}
+                  onChange={(e) =>
+                    setForm((prev) => ({
+                      ...prev,
+                      isFresher: e.target.checked,
+                      totalExperience: e.target.checked ? 0 : prev.totalExperience,
+                    }))
+                  }
+                  className="h-3.5 w-3.5 rounded border-slate-300 text-brand-600 focus:ring-brand-500"
+                />
+                <GraduationCap className="h-3.5 w-3.5" />
+                <span>Fresher / New Grad Mode (0–1 yr)</span>
+              </label>
+              <button
+                type="button"
+                onClick={applyFresherPreset}
+                className="btn-secondary px-2.5 py-1 text-xs"
+              >
+                Apply Fresher Defaults
+              </button>
+            </div>
+          </div>
+
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            <Field label="Current Company">
+            <Field label={form.isFresher ? 'Latest Internship / Project Org' : 'Current Company'}>
               <input
                 type="text"
                 value={form.currentCompany}
                 onChange={(e) => setForm({ ...form, currentCompany: e.target.value })}
+                placeholder={form.isFresher ? 'e.g. Summer Intern / Campus Lab (optional)' : ''}
                 className="input-field"
               />
             </Field>
-            <Field label="Current Title">
+            <Field label={form.isFresher ? 'Target / Latest Role Title' : 'Current Title'}>
               <input
                 type="text"
                 value={form.currentTitle}
                 onChange={(e) => setForm({ ...form, currentTitle: e.target.value })}
-                placeholder="Senior Software Engineer"
+                placeholder={form.isFresher ? 'Software Developer (Fresher)' : 'Senior Software Engineer'}
                 className="input-field"
               />
             </Field>
@@ -394,7 +571,7 @@ export function ProfilePage() {
                 type="text"
                 value={form.noticePeriod}
                 onChange={(e) => setForm({ ...form, noticePeriod: e.target.value })}
-                placeholder="30 days / Immediate"
+                placeholder={form.isFresher ? 'Immediate' : '30 days / Immediate'}
                 className="input-field"
               />
             </Field>
@@ -403,7 +580,7 @@ export function ProfilePage() {
                 type="text"
                 value={form.currentCTC}
                 onChange={(e) => setForm({ ...form, currentCTC: e.target.value })}
-                placeholder="22 LPA or $130,000"
+                placeholder={form.isFresher ? 'N/A (Fresher)' : '22 LPA or $130,000'}
                 className="input-field"
               />
             </Field>
@@ -412,7 +589,7 @@ export function ProfilePage() {
                 type="text"
                 value={form.expectedCTC}
                 onChange={(e) => setForm({ ...form, expectedCTC: e.target.value })}
-                placeholder="30 LPA or $155,000"
+                placeholder={form.isFresher ? '4 - 8 LPA or Entry-level market' : '30 LPA or $155,000'}
                 className="input-field"
               />
             </Field>

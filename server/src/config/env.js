@@ -72,12 +72,14 @@ function parseMasterKeys() {
 
 const { masterKeys, activeMasterKeyVersion } = parseMasterKeys();
 
+const normalizeOriginUrl = (url) => String(url || '').trim().replace(/\/+$/, '');
+
 const extraOrigins = (process.env.EXTRA_ALLOWED_ORIGINS || '')
   .split(',')
-  .map((s) => s.trim())
+  .map((s) => normalizeOriginUrl(s))
   .filter(Boolean);
 
-const clientOrigin = process.env.CLIENT_ORIGIN || 'http://localhost:5173';
+const clientOrigin = normalizeOriginUrl(process.env.CLIENT_ORIGIN || 'http://localhost:5173');
 const derivedRpId = (() => {
   try {
     return new URL(clientOrigin).hostname;
@@ -106,9 +108,8 @@ export const env = {
   mongodbUri: isProd
     ? requireOrDevEphemeral('MONGODB_URI', 16)
     : process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/jobpilot',
-  redisUrl: isProd
-    ? requireOrDevEphemeral('REDIS_URL', 16)
-    : process.env.REDIS_URL || 'redis://127.0.0.1:6379',
+  redisUrl: process.env.REDIS_URL || '',
+  allowVercelPreviews: process.env.ALLOW_VERCEL_PREVIEWS === 'true',
 
   jwtAccessSecret: requireOrDevEphemeral('JWT_ACCESS_SECRET', 48),
   jwtRefreshSecret: requireOrDevEphemeral('JWT_REFRESH_SECRET', 48),
@@ -126,7 +127,7 @@ export const env = {
 
   requireEmailVerification:
     process.env.REQUIRE_EMAIL_VERIFICATION === 'true' ||
-    (isProd && process.env.REQUIRE_EMAIL_VERIFICATION !== 'false'),
+    (isProd && Boolean(process.env.SMTP_HOST) && process.env.REQUIRE_EMAIL_VERIFICATION !== 'false'),
 
   smtp: {
     host: process.env.SMTP_HOST || '',

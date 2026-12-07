@@ -1,9 +1,11 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import mongoose from 'mongoose';
 import { env } from '../config/env.js';
 import { decryptFileBuffer, encryptFileBuffer } from '../utils/encryption.js';
 import { ApiError } from '../utils/apiError.js';
+import { EncryptedFileBlob } from '../models/EncryptedFileBlob.js';
 
 const SAFE_STORAGE_KEY_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.enc$/i;
 
@@ -20,15 +22,31 @@ function resolveSafePath(storageKey) {
 }
 
 /**
- * Encrypt and persist uploaded resume bytes outside any public directory using a randomized filename.
+ * Encrypt and persist uploaded resume bytes to local storage (and MongoDB when connected,
+ * ensuring files survive Render's ephemeral disk across deploys).
  */
 export async function saveEncryptedResumeFile({ buffer, dekBuffer, keyVersion = 'dek1' }) {
-  await fs.mkdir(env.storageDir, { recursive: true });
   const storageKey = `${crypto.randomUUID()}.enc`;
   const targetPath = resolveSafePath(storageKey);
 
   const encryptedBuffer = encryptFileBuffer(buffer, dekBuffer, keyVersion);
-  await fs.writeFile(targetPath, encryptedBuffer, { mode: 0o600 });
+  let savedToDb = false;
+
+  if (mongoose.connection.readyState === 1) {
+    await EncryptedFileBlob.findOneAndUpdate(
+      { storageKey },
+      { $set: { storageKey, ciphertext: encryptedBuffer } },
+      { upsert: true }
+    );
+    savedToDb = true;
+  }
+
+  try {
+    await fs.mkdir(env.storageDir, { recursive: true });
+    await fs.writeFile(targetPath, encryptedBuffer, { mode: 0o600 });
+  } catch (err) {
+    if (!savedToDb) throw err;
+  }
 
   return {
     storageKey,
@@ -37,7 +55,7 @@ export async function saveEncryptedResumeFile({ buffer, dekBuffer, keyVersion = 
 }
 
 /**
- * Read and decrypt a stored encrypted resume file using the user's DEK.
+ * Read and decrypt a stored encrypted resume file using local disk or MongoDB fallback.
  */
 export async function readEncryptedResumeFile({ storageKey, dekBuffer }) {
   const targetPath = resolveSafePath(storageKey);
@@ -45,16 +63,25 @@ export async function readEncryptedResumeFile({ storageKey, dekBuffer }) {
   try {
     encryptedBuffer = await fs.readFile(targetPath);
   } catch (err) {
-    if (err.code === 'ENOENT') {
-      throw ApiError.notFound('Encrypted resume file not found.');
+    if (err.code !== 'ENOENT') throw err;
+    if (mongoose.connection.readyState === 1) {
+      const blob = await EncryptedFileBlob.findOne({ storageKey }).lean();
+      if (blob?.ciphertext) {
+        encryptedBuffer = Buffer.isBuffer(blob.ciphertext)
+          ? blob.ciphertext
+          : Buffer.from(blob.ciphertext.buffer || blob.ciphertext);
+      }
     }
-    throw err;
+  }
+
+  if (!encryptedBuffer) {
+    throw ApiError.notFound('Encrypted resume file not found.');
   }
   return decryptFileBuffer(encryptedBuffer, dekBuffer);
 }
 
 /**
- * Delete an encrypted resume file from disk if present.
+ * Delete an encrypted resume file from disk and MongoDB blob store if present.
  */
 export async function deleteEncryptedResumeFile(storageKey) {
   if (!storageKey || !SAFE_STORAGE_KEY_REGEX.test(storageKey)) return;
@@ -63,5 +90,8 @@ export async function deleteEncryptedResumeFile(storageKey) {
     await fs.unlink(targetPath);
   } catch (err) {
     if (err.code !== 'ENOENT') throw err;
+  }
+  if (mongoose.connection.readyState === 1) {
+    await EncryptedFileBlob.deleteOne({ storageKey }).catch(() => {});
   }
 }

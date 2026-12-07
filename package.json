@@ -6,7 +6,7 @@
   "scripts": {
     "setup:env": "node server/src/scripts/initEnv.js",
     "check:secrets": "node server/src/scripts/checkSecrets.js",
-    "install:all": "npm --prefix server install && npm --prefix client install",
+    "install:all": "node -e \"const{execSync}=require('node:child_process');for(const d of['server','client'])execSync('npm install',{cwd:d,stdio:'inherit'})\"",
     "dev:server": "npm --prefix server run dev",
     "dev:client": "npm --prefix client run dev",
     "test:server": "npm --prefix server test",

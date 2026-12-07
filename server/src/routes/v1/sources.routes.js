@@ -37,8 +37,9 @@ router.get(
   asyncHandler(async (req, res) => {
     const role = String(req.query.role || '').trim();
     const city = String(req.query.city || '').trim();
+    const fresher = req.query.fresher === 'true' || req.query.fresher === '1';
     return sendSuccess(res, {
-      links: buildJobBoardSearchLinks({ role, city }),
+      links: buildJobBoardSearchLinks({ role, city, fresher }),
     });
   })
 );

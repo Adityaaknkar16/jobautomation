@@ -87,12 +87,16 @@ export async function checkAndAlertNewDeviceLogin({ user, plainEmail, req }) {
   await user.save();
 
   const panicUrl = `${env.clientOrigin}/panic?token=${alertToken}`;
-  await sendTransactionalEmail({
-    to: plainEmail,
-    subject: 'JobPilot security alert: New login detected',
-    text: `A login to your JobPilot account occurred from ${summary} (IP: ${ip}) at ${new Date().toISOString()}.\n\nIf this wasn't you, lock your account and revoke every session immediately:\n${panicUrl}\n\nEmergency token: ${alertToken}`,
-    meta: { kind: 'new_device_login_alert', panicToken: alertToken, summary },
-  });
+  try {
+    await sendTransactionalEmail({
+      to: plainEmail,
+      subject: 'JobPilot security alert: New login detected',
+      text: `A login to your JobPilot account occurred from ${summary} (IP: ${ip}) at ${new Date().toISOString()}.\n\nIf this wasn't you, lock your account and revoke every session immediately:\n${panicUrl}\n\nEmergency token: ${alertToken}`,
+      meta: { kind: 'new_device_login_alert', panicToken: alertToken, summary },
+    });
+  } catch {
+    // Non-blocking: login should still succeed if SMTP delivery fails or is unconfigured
+  }
 
   await recordAuditLog({
     userId: user._id,

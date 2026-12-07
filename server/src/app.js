@@ -48,6 +48,7 @@ export function createApp() {
   const allowedOrigins = new Set([env.clientOrigin, ...env.extraAllowedOrigins]);
   const devLocalOriginRegex = /^https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?$/i;
   const devChromeExtensionRegex = /^chrome-extension:\/\/[a-p]{32}$/;
+  const vercelPreviewRegex = /^https:\/\/[a-z0-9-]+\.vercel\.app$/i;
 
   app.use(
     cors({
@@ -55,6 +56,7 @@ export function createApp() {
         if (!origin) return callback(null, true);
         if (
           allowedOrigins.has(origin) ||
+          (env.allowVercelPreviews && vercelPreviewRegex.test(origin)) ||
           (!env.isProd && (devLocalOriginRegex.test(origin) || devChromeExtensionRegex.test(origin)))
         ) {
           return callback(null, true);

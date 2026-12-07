@@ -16,10 +16,14 @@ import { compareResumeToJd } from './resumeTailor.js';
 import { evaluateShouldIApply } from './applyVerdict.js';
 import { analyzeJobQualityFlags } from './jobQualityFlags.js';
 import {
+  decryptDiscoveredJobDoc,
   decryptProfileDoc,
   decryptResumeDoc,
   encryptDiscoveredJobFields,
+  inferDiscoveredJobTaxonomy,
 } from './fieldCrypto.js';
+
+export { inferDiscoveredJobTaxonomy };
 
 export const ALLOWED_DISCOVERY_HOSTS = [
   'boards-api.greenhouse.io',
@@ -46,14 +50,24 @@ export const ALLOWED_DISCOVERY_HOSTS = [
 ];
 
 export const DEFAULT_STARTER_SOURCES = [
-  { name: 'Arbeitnow Public Job Board', platform: 'arbeitnow', companyIdentifier: '', schedule: 'daily' },
-  { name: 'Himalayas Remote Jobs', platform: 'himalayas', companyIdentifier: '', schedule: 'daily' },
+  { name: 'Arbeitnow Public Job Board (Europe & Global)', platform: 'arbeitnow', companyIdentifier: '', schedule: 'daily' },
+  { name: 'Himalayas Remote Jobs (Worldwide)', platform: 'himalayas', companyIdentifier: '', schedule: 'daily' },
   { name: 'Jobicy Remote Jobs Feed', platform: 'jobicy', companyIdentifier: '', schedule: 'daily' },
   { name: 'The Muse Engineering Jobs', platform: 'themuse', companyIdentifier: '', schedule: 'daily' },
+  { name: 'The Muse Global Internships', platform: 'themuse', companyIdentifier: 'internships', schedule: 'daily' },
+  { name: 'The Muse India / Bengaluru Jobs', platform: 'themuse', companyIdentifier: 'india', schedule: 'daily' },
   { name: 'Working Nomads Remote Feed', platform: 'workingnomads', companyIdentifier: '', schedule: 'daily' },
   { name: 'Remotive Remote Tech Feed', platform: 'remotive', companyIdentifier: '', schedule: 'daily' },
   { name: 'WeWorkRemotely RSS', platform: 'weworkremotely', companyIdentifier: '', schedule: 'daily' },
   { name: 'HN Who Is Hiring', platform: 'hn_hiring', companyIdentifier: '', schedule: 'daily' },
+  { name: 'Postman (India WFO, Global & Internships)', platform: 'greenhouse', companyIdentifier: 'postman', schedule: 'daily' },
+  { name: 'BrowserStack (India WFO & Global)', platform: 'greenhouse', companyIdentifier: 'browserstack', schedule: 'daily' },
+  { name: 'Razorpay (India WFO & Internships)', platform: 'greenhouse', companyIdentifier: 'razorpay', schedule: 'daily' },
+  { name: 'Meesho (India WFO & Internships)', platform: 'lever', companyIdentifier: 'meesho', schedule: 'daily' },
+  { name: 'Atlassian (India WFO & All Countries)', platform: 'lever', companyIdentifier: 'atlassian', schedule: 'daily' },
+  { name: 'Stripe (All Countries, India & Internships)', platform: 'greenhouse', companyIdentifier: 'stripe', schedule: 'daily' },
+  { name: 'Cloudflare (All Countries & Internships)', platform: 'greenhouse', companyIdentifier: 'cloudflare', schedule: 'daily' },
+  { name: 'Databricks (All Countries & Internships)', platform: 'greenhouse', companyIdentifier: 'databricks', schedule: 'daily' },
 ];
 
 export const MAX_JOBS_PER_SOURCE_RUN = 50;
@@ -279,18 +293,37 @@ export function parseGreenhouseJobs(json, companySlug) {
 
 export function parseLeverJobs(json, companySlug) {
   const list = Array.isArray(json) ? json : [];
-  return list.map((j) => ({
-    platform: 'lever',
-    company: companySlug,
-    title: j.text || 'Untitled Role',
-    link: j.hostedUrl || j.applyUrl || '',
-    location: j.categories?.location || '',
-    description: stripHtmlTags(j.descriptionPlain || j.description || ''),
-    postedDate: j.createdAt ? new Date(j.createdAt) : null,
-    salaryRangeText: j.salaryRange
-      ? `${j.salaryRange.min || ''}-${j.salaryRange.max || ''} ${j.salaryRange.currency || ''}`.trim()
-      : '',
-  }));
+  return list.map((j) => {
+    const rawLoc = j.categories?.location || '';
+    const wp = String(j.workplaceType || '').toLowerCase();
+    const wpLabel =
+      wp === 'on-site' || wp === 'onsite'
+        ? 'Onsite / WFO'
+        : wp === 'hybrid'
+          ? 'Hybrid'
+          : wp === 'remote'
+            ? 'Remote'
+            : '';
+    const location =
+      wpLabel && !rawLoc.toLowerCase().includes(wpLabel.toLowerCase().split(' ')[0])
+        ? [rawLoc, wpLabel].filter(Boolean).join(' · ')
+        : rawLoc || wpLabel;
+
+    return {
+      platform: 'lever',
+      company: companySlug,
+      title: j.text || 'Untitled Role',
+      link: j.hostedUrl || j.applyUrl || '',
+      location,
+      workplaceType: j.workplaceType || '',
+      commitment: j.categories?.commitment || '',
+      description: stripHtmlTags(j.descriptionPlain || j.description || ''),
+      postedDate: j.createdAt ? new Date(j.createdAt) : null,
+      salaryRangeText: j.salaryRange
+        ? `${j.salaryRange.min || ''}-${j.salaryRange.max || ''} ${j.salaryRange.currency || ''}`.trim()
+        : '',
+    };
+  });
 }
 
 export function parseAshbyJobs(json, companySlug) {
@@ -305,6 +338,8 @@ export function parseAshbyJobs(json, companySlug) {
     title: j.title || 'Untitled Role',
     link: j.jobUrl || j.applyUrl || '',
     location: j.location || j.locationName || (j.isRemote ? 'Remote' : ''),
+    workplaceType: j.workplaceType || (j.isRemote ? 'remote' : ''),
+    employmentType: j.employmentType || '',
     description: stripHtmlTags(j.descriptionPlain || j.descriptionHtml || ''),
     postedDate: j.publishedAt ? new Date(j.publishedAt) : null,
     salaryRangeText: j.compensation?.compensationTierSummary || '',
@@ -658,8 +693,23 @@ export async function fetchJobsForSource(source, { fetchImpl = safeFetch, skipRo
       return parseJobicyJobs(JSON.parse(res.text));
     }
     case 'themuse': {
+      const hint = String(source.companyIdentifier || '').trim();
+      const params = new URLSearchParams({ page: '1' });
+      if (/^internships?$/i.test(hint)) {
+        params.set('category', 'Software Engineering');
+        params.set('level', 'Internship');
+      } else if (/^india$/i.test(hint)) {
+        params.set('location', 'Bengaluru, India');
+      } else if (hint.includes('=')) {
+        const extra = new URLSearchParams(hint);
+        for (const [k, v] of extra.entries()) {
+          if (k && v) params.set(k, v);
+        }
+      } else {
+        params.set('category', 'Software Engineering');
+      }
       const res = await fetchDiscoveryUrl(
-        'https://www.themuse.com/api/public/jobs?category=Software%20Engineering&page=1',
+        `https://www.themuse.com/api/public/jobs?${params.toString()}`,
         { fetchImpl, skipRobots }
       );
       return parseTheMuseJobs(JSON.parse(res.text));
@@ -758,8 +808,20 @@ export function filterDedupeAndScoreJobs({
       now,
     });
 
+    const taxonomy = inferDiscoveredJobTaxonomy({
+      title: job.title,
+      location: job.location,
+      description: job.description,
+      commitment: job.commitment,
+      employmentType: job.employmentType,
+      workplaceType: job.workplaceType,
+    });
+
     processed.push({
       ...job,
+      workMode: taxonomy.workMode,
+      jobType: taxonomy.jobType,
+      region: taxonomy.region,
       canonicalUrl,
       canonicalUrlHash: urlHash,
       jdFingerprint,
@@ -825,10 +887,9 @@ export async function runDiscoveryForUser({
 
   const results = [];
 
-  for (let i = 0; i < sourceDocs.length; i += 1) {
-    const source = sourceDocs[i];
-    if (i > 0 && delayMs > 0) {
-      await sleep(delayMs);
+  const processSource = async (source, idx) => {
+    if (idx > 0 && delayMs > 0) {
+      await sleep(Math.min(delayMs, 150) * (idx % 4));
     }
 
     try {
@@ -865,6 +926,9 @@ export async function runDiscoveryForUser({
               title: item.title,
               canonicalUrlHash: item.canonicalUrlHash,
               jdFingerprint: item.jdFingerprint,
+              workMode: item.workMode || 'unknown',
+              jobType: item.jobType || 'full_time',
+              region: item.region || 'other_countries',
               salaryRangeText: item.salaryRangeText,
               postedDate: item.postedDate,
               matchScore: item.matchScore,
@@ -892,7 +956,7 @@ export async function runDiscoveryForUser({
       source.lastStoredCount = storedCount;
       await source.save();
 
-      results.push({
+      return {
         sourceId: String(source._id),
         name: source.name,
         platform: source.platform,
@@ -900,24 +964,102 @@ export async function runDiscoveryForUser({
         fetched: rawJobs.length,
         matched: filtered.length,
         storedNew: storedCount,
-      });
+      };
     } catch (err) {
       source.lastRunAt = new Date();
       source.lastRunStatus = 'error';
       source.lastRunMessage = err.message || 'Discovery failed';
       await source.save();
 
-      results.push({
+      return {
         sourceId: String(source._id),
         name: source.name,
         platform: source.platform,
         status: 'error',
         error: err.message,
-      });
+      };
     }
+  };
+
+  // Run sources in bounded batches of 4 so crawling 15+ India WFO, internship, and global sources finishes quickly
+  const BATCH_SIZE = 4;
+  for (let start = 0; start < sourceDocs.length; start += BATCH_SIZE) {
+    const batch = sourceDocs.slice(start, start + BATCH_SIZE);
+    const batchResults = await Promise.all(
+      batch.map((src, offset) => processSource(src, start + offset))
+    );
+    results.push(...batchResults);
   }
 
   return results;
+}
+
+/**
+ * Recalculate matchScore, verdict, verdictReasons, and taxonomy on all 'new' inbox jobs
+ * for a user (for example right after uploading a Master Resume or updating skills/fresher mode).
+ */
+export async function rescoreInboxForUser({ userId, userDek }) {
+  const [profileDoc, masterDoc, dealbreakers, inboxDocs] = await Promise.all([
+    Profile.findOne({ userId }).lean(),
+    Resume.findOne({ userId, isMaster: true }).lean(),
+    DealbreakerConfig.findOne({ userId }).lean(),
+    DiscoveredJob.find({ userId, status: 'new' }).lean(),
+  ]);
+
+  if (!inboxDocs || inboxDocs.length === 0) {
+    return { updatedCount: 0, totalChecked: 0 };
+  }
+
+  const profile = decryptProfileDoc(profileDoc, userDek) || {};
+  const masterResume = decryptResumeDoc(masterDoc, userDek);
+  const masterText = masterResume?.rawText || '';
+
+  const ops = [];
+  for (const doc of inboxDocs) {
+    const dec = decryptDiscoveredJobDoc(doc, userDek);
+    const match = compareResumeToJd({
+      resumeText: masterText,
+      profileSkills: profile.skills || [],
+      jdText: `${doc.title}\n${dec.description}`,
+    });
+    const verdictRes = evaluateShouldIApply({
+      job: {
+        company: doc.company,
+        title: doc.title,
+        location: dec.location,
+        salaryRangeText: doc.salaryRangeText,
+        jdText: dec.description,
+        postedDate: doc.postedDate,
+        matchScore: match.matchScore,
+      },
+      profile,
+      masterResumeText: masterText,
+      dealbreakers: dealbreakers || {},
+      qualityFlags: doc.qualityFlags || [],
+    });
+
+    ops.push({
+      updateOne: {
+        filter: { _id: doc._id, userId },
+        update: {
+          $set: {
+            matchScore: match.matchScore,
+            verdict: verdictRes.verdict,
+            verdictReasons: verdictRes.topReasons,
+            workMode: dec.workMode,
+            jobType: dec.jobType,
+            region: dec.region,
+          },
+        },
+      },
+    });
+  }
+
+  if (ops.length > 0) {
+    await DiscoveredJob.bulkWrite(ops, { ordered: false });
+  }
+
+  return { updatedCount: ops.length, totalChecked: inboxDocs.length };
 }
 
 /**
@@ -942,6 +1084,10 @@ export async function quickSearchPublicJobs({
   ],
   companySlug = '',
   atsPlatform = '',
+  workMode = 'all',
+  jobType = 'all',
+  region = 'all',
+  includeGlobalStarterBoards = false,
   fetchImpl = safeFetch,
 }) {
   const [profileDoc, masterDoc, dealbreakers] = await Promise.all([
@@ -955,6 +1101,28 @@ export async function quickSearchPublicJobs({
   const masterText = masterResume?.rawText || '';
 
   const targets = platforms.map((platform) => ({ platform, companyIdentifier: '', keywords }));
+  if (includeGlobalStarterBoards || jobType === 'internship' || region === 'india') {
+    if (jobType === 'internship' || includeGlobalStarterBoards) {
+      targets.push({ platform: 'themuse', companyIdentifier: 'internships', keywords });
+    }
+    if (region === 'india' || includeGlobalStarterBoards) {
+      targets.push(
+        { platform: 'themuse', companyIdentifier: 'india', keywords },
+        { platform: 'greenhouse', companyIdentifier: 'postman', keywords },
+        { platform: 'greenhouse', companyIdentifier: 'razorpay', keywords },
+        { platform: 'greenhouse', companyIdentifier: 'browserstack', keywords },
+        { platform: 'lever', companyIdentifier: 'meesho', keywords },
+        { platform: 'lever', companyIdentifier: 'atlassian', keywords }
+      );
+    }
+    if (includeGlobalStarterBoards || region === 'other_countries') {
+      targets.push(
+        { platform: 'greenhouse', companyIdentifier: 'stripe', keywords },
+        { platform: 'greenhouse', companyIdentifier: 'cloudflare', keywords },
+        { platform: 'greenhouse', companyIdentifier: 'databricks', keywords }
+      );
+    }
+  }
   if (companySlug && ['greenhouse', 'lever', 'ashby', 'workable'].includes(atsPlatform)) {
     targets.unshift({
       platform: atsPlatform,
@@ -966,26 +1134,31 @@ export async function quickSearchPublicJobs({
   const allRaw = [];
   const sourceStatuses = [];
 
-  for (const target of targets) {
-    try {
-      const fetched = await fetchJobsForSource(target, { fetchImpl });
-      allRaw.push(...fetched);
-      sourceStatuses.push({
-        platform: target.platform,
-        status: 'ok',
-        fetchedCount: fetched.length,
-      });
-    } catch (err) {
-      sourceStatuses.push({
-        platform: target.platform,
-        status: 'error',
-        fetchedCount: 0,
-        error: err.message || 'Fetch failed',
-      });
-    }
-  }
+  await Promise.all(
+    targets.map(async (target) => {
+      const label = target.companyIdentifier
+        ? `${target.platform}:${target.companyIdentifier}`
+        : target.platform;
+      try {
+        const fetched = await fetchJobsForSource(target, { fetchImpl });
+        allRaw.push(...fetched);
+        sourceStatuses.push({
+          platform: label,
+          status: 'ok',
+          fetchedCount: fetched.length,
+        });
+      } catch (err) {
+        sourceStatuses.push({
+          platform: label,
+          status: 'error',
+          fetchedCount: 0,
+          error: err.message || 'Fetch failed',
+        });
+      }
+    })
+  );
 
-  const jobs = filterDedupeAndScoreJobs({
+  let jobs = filterDedupeAndScoreJobs({
     rawJobs: allRaw,
     keywords,
     locations,
@@ -993,6 +1166,16 @@ export async function quickSearchPublicJobs({
     profile,
     dealbreakers: dealbreakers || {},
   });
+
+  if (workMode && workMode !== 'all') {
+    jobs = jobs.filter((j) => j.workMode === workMode);
+  }
+  if (jobType && jobType !== 'all') {
+    jobs = jobs.filter((j) => j.jobType === jobType);
+  }
+  if (region && region !== 'all') {
+    jobs = jobs.filter((j) => j.region === region);
+  }
 
   const groupedByPlatform = new Map();
   for (const job of jobs) {
@@ -1052,10 +1235,31 @@ export function balanceJobsAcrossPlatforms(platformBuckets = [], limit = 200) {
 }
 
 /**
+ * Heuristic check indicating whether a posting is suitable for freshers / entry-level candidates (0–2 yrs).
+ */
+export function isFresherFriendlyJob(job = {}) {
+  const title = String(job.title || '');
+  const text = `${title} ${job.description || ''}`.toLowerCase();
+  const hasSeniorTitle = /\b(senior|sr\.?|staff|principal|lead|architect|director|vp|manager|head\s+of)\b/i.test(
+    title
+  );
+  if (hasSeniorTitle) return false;
+
+  const explicitFresher =
+    /\b(fresher|entry[\s-]?level|new\s+grad|graduate|junior|jr\.?|intern(?:ship)?|trainee|associate|sde[\s-]?1|sde[\s-]?i|0\s*[-–to]+\s*[12]\s*(?:years?|yrs?))\b/i.test(
+      text
+    );
+  if (explicitFresher) return true;
+
+  const highYears = text.match(/(?:minimum|at\s+least|min\.?)?\s*([3-9]|1\d)\s*\+?\s*(?:years?|yrs?)\s+(?:of\s+)?(?:experience|exp)?/i);
+  return !highYears;
+}
+
+/**
  * Generate safe search URLs for platforms whose ToS forbid automated scraping.
  * Links open in a new tab for manual browsing; JobPilot never scrapes these sites.
  */
-export function buildJobBoardSearchLinks({ role = '', city = '' }) {
+export function buildJobBoardSearchLinks({ role = '', city = '', fresher = false }) {
   const cleanRole = String(role || '').trim() || 'Software Engineer';
   const cleanCity = String(city || '').trim();
   const qRole = encodeURIComponent(cleanRole);
@@ -1063,23 +1267,39 @@ export function buildJobBoardSearchLinks({ role = '', city = '' }) {
   const naukriCitySlug = cleanCity
     ? encodeURIComponent(cleanCity.toLowerCase().replace(/\s+/g, '-'))
     : 'india';
-  const qCombined = encodeURIComponent([cleanRole, cleanCity].filter(Boolean).join(' '));
+  const qCombined = encodeURIComponent(
+    [cleanRole, fresher ? 'fresher junior entry level' : '', cleanCity].filter(Boolean).join(' ')
+  );
+  const indeedRole = fresher ? `${cleanRole} (fresher OR "entry level" OR junior)` : cleanRole;
+  const xQuery = fresher
+    ? `${cleanRole} ${cleanCity} (fresher OR "entry level" OR internship) hiring`.trim()
+    : `${cleanRole} ${cleanCity} hiring`.trim();
 
   return [
     {
       platform: 'LinkedIn',
-      note: 'Opens last 24h search in new tab (no scraping)',
-      url: `https://www.linkedin.com/jobs/search/?keywords=${qRole}&location=${qCity}&f_TPR=r86400`,
+      note: fresher
+        ? 'Opens last 24h Internship & Entry-Level search in new tab'
+        : 'Opens last 24h search in new tab (no scraping)',
+      url: `https://www.linkedin.com/jobs/search/?keywords=${qRole}&location=${qCity}&f_TPR=r86400${
+        fresher ? '&f_E=1%2C2' : ''
+      }`,
     },
     {
       platform: 'Naukri',
-      note: 'Opens recent role/city search in new tab',
-      url: `https://www.naukri.com/jobs-in-${naukriCitySlug}?k=${qRole}&jobAge=1`,
+      note: fresher
+        ? 'Opens 0-year / fresher search in new tab'
+        : 'Opens recent role/city search in new tab',
+      url: `https://www.naukri.com/jobs-in-${naukriCitySlug}?k=${qRole}&jobAge=1${
+        fresher ? '&experience=0' : ''
+      }`,
     },
     {
       platform: 'Indeed',
-      note: 'Opens last 24h search in new tab',
-      url: `https://www.indeed.com/jobs?q=${qRole}&l=${qCity}&fromage=1`,
+      note: fresher
+        ? 'Opens last 24h fresher / entry-level search in new tab'
+        : 'Opens last 24h search in new tab',
+      url: `https://www.indeed.com/jobs?q=${encodeURIComponent(indeedRole)}&l=${qCity}&fromage=1`,
     },
     {
       platform: 'Wellfound',
@@ -1089,7 +1309,7 @@ export function buildJobBoardSearchLinks({ role = '', city = '' }) {
     {
       platform: 'X / Twitter',
       note: 'Opens hiring posts search in new tab',
-      url: `https://x.com/search?q=${encodeURIComponent(`${cleanRole} ${cleanCity} hiring`.trim())}&f=live`,
+      url: `https://x.com/search?q=${encodeURIComponent(xQuery)}&f=live`,
     },
   ];
 }

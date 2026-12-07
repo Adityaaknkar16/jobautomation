@@ -138,6 +138,7 @@ describe('Phase 3 cross-user isolation & cron secret protection', () => {
     originals.DiscoveredFind = DiscoveredJob.find;
     originals.DiscoveredFindOne = DiscoveredJob.findOne;
     originals.DiscoveredFindOneAndUpdate = DiscoveredJob.findOneAndUpdate;
+    originals.DiscoveredAggregate = DiscoveredJob.aggregate;
     originals.InboundFind = InboundEmailEvent.find;
     originals.InboundFindOne = InboundEmailEvent.findOne;
     originals.InboundFindOneAndUpdate = InboundEmailEvent.findOneAndUpdate;
@@ -174,6 +175,18 @@ describe('Phase 3 cross-user isolation & cron secret protection', () => {
           (d) => String(d._id) === String(q._id) && String(d.userId) === String(q.userId)
         ) || null
       );
+    DiscoveredJob.aggregate = async (pipeline) => {
+      const uid = pipeline?.[0]?.$match?.userId;
+      const owned = discoveredB.filter((d) => String(d.userId) === String(uid));
+      return [
+        {
+          byPlatform: owned.map((d) => ({ _id: d.platform, count: 1 })),
+          byRegion: [],
+          byWorkMode: [],
+          byJobType: [],
+        },
+      ];
+    };
 
     InboundEmailEvent.find = (q) =>
       chain(inboundEvents.filter((e) => String(e.userId) === String(q.userId)));
@@ -223,6 +236,7 @@ describe('Phase 3 cross-user isolation & cron secret protection', () => {
     DiscoveredJob.find = originals.DiscoveredFind;
     DiscoveredJob.findOne = originals.DiscoveredFindOne;
     DiscoveredJob.findOneAndUpdate = originals.DiscoveredFindOneAndUpdate;
+    DiscoveredJob.aggregate = originals.DiscoveredAggregate;
     InboundEmailEvent.find = originals.InboundFind;
     InboundEmailEvent.findOne = originals.InboundFindOne;
     InboundEmailEvent.findOneAndUpdate = originals.InboundFindOneAndUpdate;

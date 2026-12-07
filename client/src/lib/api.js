@@ -1,4 +1,4 @@
-const API_BASE = import.meta.env.VITE_API_URL || '/api/v1';
+const API_BASE = (import.meta.env.VITE_API_URL || '/api/v1').replace(/\/+$/, '');
 
 export class ApiClientError extends Error {
   constructor(status, code, message, details = null) {
@@ -17,16 +17,24 @@ function getCookie(name) {
 }
 
 let refreshInFlight = null;
+let cachedCsrfToken = '';
 
-async function ensureCsrfToken() {
-  let token = getCookie('jobpilot_csrf');
-  if (token) return token;
+async function ensureCsrfToken(forceRefresh = false) {
+  if (!forceRefresh) {
+    const cookieToken = getCookie('jobpilot_csrf');
+    if (cookieToken) {
+      cachedCsrfToken = cookieToken;
+      return cookieToken;
+    }
+    if (cachedCsrfToken) return cachedCsrfToken;
+  }
   const res = await fetch(`${API_BASE}/auth/csrf`, {
     method: 'GET',
     credentials: 'include',
   });
   const data = await res.json().catch(() => null);
-  token = getCookie('jobpilot_csrf') || data?.data?.csrfToken || '';
+  const token = getCookie('jobpilot_csrf') || data?.data?.csrfToken || '';
+  cachedCsrfToken = token;
   return token;
 }
 
@@ -43,6 +51,10 @@ async function refreshSession() {
         },
         body: '{}',
       });
+      const data = await res.json().catch(() => null);
+      if (data?.data?.csrfToken) {
+        cachedCsrfToken = data.data.csrfToken;
+      }
       if (!res.ok) {
         throw new Error('Refresh failed');
       }
@@ -81,6 +93,23 @@ async function request(path, options = {}, allowRetry = true) {
   const contentType = res.headers.get('content-type') || '';
   const payload = contentType.includes('application/json') ? await res.json() : null;
 
+  if (payload?.data?.csrfToken) {
+    cachedCsrfToken = payload.data.csrfToken;
+  }
+  if (path.startsWith('/auth/logout') && res.ok) {
+    cachedCsrfToken = '';
+  }
+
+  if (
+    res.status === 403 &&
+    allowRetry &&
+    (payload?.error?.code === 'CSRF_MISSING' || payload?.error?.code === 'CSRF_INVALID')
+  ) {
+    cachedCsrfToken = '';
+    await ensureCsrfToken(true);
+    return request(path, options, false);
+  }
+
   if (
     res.status === 401 &&
     allowRetry &&
@@ -100,7 +129,7 @@ async function request(path, options = {}, allowRetry = true) {
     const err = payload?.error || {};
     const fallbackMessage =
       res.status >= 500 && !payload
-        ? 'Backend API unreachable or returned 500. Ensure MongoDB is running and `npm run dev:server` is active on port 5000.'
+        ? 'Backend API unreachable or waking up. If deployed on Render free tier, wait 15–30 seconds and retry.'
         : `Request failed with status ${res.status}`;
     throw new ApiClientError(
       res.status,

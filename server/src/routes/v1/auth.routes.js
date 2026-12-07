@@ -195,12 +195,18 @@ router.post(
       emailEncrypted: encryptField(email, dek),
     });
 
-    await sendTransactionalEmail({
-      to: email,
-      subject: 'Verify your JobPilot email',
-      text: `Verify your JobPilot account using this token: ${verifyToken}\nOr open: ${env.clientOrigin}/verify-email?token=${verifyToken}`,
-      meta: { kind: 'email_verification', verifyToken },
-    });
+    try {
+      await sendTransactionalEmail({
+        to: email,
+        subject: 'Verify your JobPilot email',
+        text: `Verify your JobPilot account using this token: ${verifyToken}\nOr open: ${env.clientOrigin}/verify-email?token=${verifyToken}`,
+        meta: { kind: 'email_verification', verifyToken },
+      });
+    } catch (mailErr) {
+      if (env.requireEmailVerification) {
+        throw mailErr;
+      }
+    }
 
     const { csrfToken } = await createSessionAndSetCookies(req, res, user);
     await recordAuditLog({ userId: user._id, action: 'REGISTER', req });
@@ -558,6 +564,14 @@ router.post(
       return sendSuccess(res, { emailVerified: true, alreadyVerified: true });
     }
 
+    if (env.isProd && !env.smtp?.host) {
+      throw new ApiError(
+        503,
+        'EMAIL_NOT_CONFIGURED',
+        'Email delivery is not configured on this server yet.'
+      );
+    }
+
     const { raw: verifyToken, hash: verifyHash } = generateOpaqueToken(32);
     user.emailVerificationTokenHash = verifyHash;
     user.emailVerificationExpiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
@@ -568,6 +582,7 @@ router.post(
       subject: 'Verify your JobPilot email',
       text: `Verify your JobPilot account using this token: ${verifyToken}\nOr open: ${env.clientOrigin}/verify-email?token=${verifyToken}`,
       meta: { kind: 'email_verification', verifyToken },
+      strict: true,
     });
 
     return sendSuccess(res, { sent: true });
@@ -579,6 +594,14 @@ router.post(
   authLimiter,
   validate({ body: forgotPasswordSchema }),
   asyncHandler(async (req, res) => {
+    if (env.isProd && !env.smtp?.host) {
+      throw new ApiError(
+        503,
+        'EMAIL_NOT_CONFIGURED',
+        'Password reset email is unavailable because SMTP is not configured on this server.'
+      );
+    }
+
     const emailHash = computeBlindIndex(req.body.email);
     const user = await User.findOne({ emailHash }).select('+dataKeyCiphertext');
 
@@ -596,6 +619,7 @@ router.post(
         subject: 'JobPilot password reset',
         text: `Reset token (valid 30 minutes, single-use): ${resetToken}\nOr open: ${env.clientOrigin}/reset-password?token=${resetToken}`,
         meta: { kind: 'password_reset', resetToken },
+        strict: true,
       });
 
       await recordAuditLog({ userId: user._id, action: 'PASSWORD_RESET_REQUESTED', req });

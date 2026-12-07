@@ -1,0 +1,58 @@
+services:
+  - type: web
+    name: jobpilot-api
+    runtime: node
+    plan: free
+    rootDir: server
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /healthz
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: CLIENT_ORIGIN
+        sync: false
+      - key: EXTRA_ALLOWED_ORIGINS
+        sync: false
+      - key: ALLOW_VERCEL_PREVIEWS
+        value: "false"
+      - key: WEBAUTHN_RP_NAME
+        value: JobPilot
+      - key: MONGODB_URI
+        sync: false
+      - key: ENCRYPTION_ACTIVE_KEY_VERSION
+        value: k1
+      - key: ENCRYPTION_MASTER_KEYS
+        sync: false
+      - key: JWT_ACCESS_SECRET
+        generateValue: true
+      - key: JWT_REFRESH_SECRET
+        generateValue: true
+      - key: ACCESS_TOKEN_EXPIRES_IN
+        value: 15m
+      - key: REFRESH_TOKEN_EXPIRES_DAYS
+        value: "30"
+      - key: FILE_SIGNING_SECRET
+        generateValue: true
+      - key: EMAIL_HASH_SECRET
+        generateValue: true
+      - key: INBOUND_WEBHOOK_SECRET
+        generateValue: true
+      - key: TELEGRAM_WEBHOOK_SECRET
+        generateValue: true
+      - key: CRON_SECRET
+        generateValue: true
+      - key: REQUIRE_EMAIL_VERIFICATION
+        value: "false"
+      - key: OPENROUTER_DEFAULT_MODEL
+        value: google/gemma-4-26b-a4b-it
+      - key: OPENROUTER_API_KEY
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: GOOGLE_CLIENT_SECRET
+        sync: false
+      - key: GOOGLE_REDIRECT_URI
+        sync: false

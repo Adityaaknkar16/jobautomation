@@ -3,6 +3,7 @@ node_modules/
 dist/
 build/
 .vite/
+.vercel/
 
 # Environment variables & secrets (cover all subfolders and env variants)
 .env

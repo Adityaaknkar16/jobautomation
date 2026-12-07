@@ -206,18 +206,35 @@ EXPERIENCE
       };
     };
 
-    const out = await callAiCompletion({
-      userId,
-      userDek: dek,
-      privacyMode: true,
-      feature: 'tailor',
-      systemPrompt: 'sys',
-      userPrompt: 'usr',
-      expectJson: true,
-      fetchImpl: mockRetryFetch,
-    });
-    assert.equal(calls, 2);
-    assert.deepEqual(out.json, { ok: true });
-    assert.equal(out.model, 'google/gemma-4-26b-a4b-it');
+    const prevFind = ApiKeySecret.find;
+    ApiKeySecret.find = () =>
+      chain([
+        {
+          userId,
+          provider: 'openrouter',
+          apiKeyEncrypted: encryptField('test-provider-key-placeholder', dek),
+          defaultModel: '',
+          isPreferred: true,
+          revokedAt: null,
+        },
+      ]);
+
+    try {
+      const out = await callAiCompletion({
+        userId,
+        userDek: dek,
+        privacyMode: true,
+        feature: 'tailor',
+        systemPrompt: 'sys',
+        userPrompt: 'usr',
+        expectJson: true,
+        fetchImpl: mockRetryFetch,
+      });
+      assert.equal(calls, 2);
+      assert.deepEqual(out.json, { ok: true });
+      assert.equal(out.model, 'google/gemma-4-26b-a4b-it');
+    } finally {
+      ApiKeySecret.find = prevFind;
+    }
   });
 });

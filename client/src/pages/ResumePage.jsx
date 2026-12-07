@@ -64,6 +64,7 @@ export function ResumePage() {
     onSuccess: (res) => {
       queryClient.setQueryData(['resumes', 'master'], res);
       queryClient.invalidateQueries({ queryKey: ['resumes'] });
+      queryClient.invalidateQueries({ queryKey: ['discover', 'inbox'] });
       setStatusMsg({
         type: 'success',
         text: `Parsed "${res.resume.originalFileName}" successfully. Review and edit below if needed.`,
@@ -77,6 +78,7 @@ export function ResumePage() {
     onSuccess: (res) => {
       queryClient.setQueryData(['resumes', 'master'], res);
       queryClient.invalidateQueries({ queryKey: ['resumes'] });
+      queryClient.invalidateQueries({ queryKey: ['discover', 'inbox'] });
       setStatusMsg({ type: 'success', text: 'Master resume saved.' });
     },
     onError: (err) => setStatusMsg({ type: 'error', text: err.message || 'Failed to save.' }),

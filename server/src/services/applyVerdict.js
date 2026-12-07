@@ -124,10 +124,20 @@ export function evaluateShouldIApply({
   const reqExp = extractYearsRequired(job.jdText || '');
   const userExp = Number(profile.totalExperience ?? 0);
   const maxGap = Number(dealbreakers.maxExperienceGapYears ?? 2);
+  const isFresherProfile = Boolean(profile.isFresher);
+  const entryLevelMention =
+    /\b(fresher|entry[\s-]?level|new\s+grad|graduate|junior|jr\.?|intern(?:ship)?|trainee|associate|sde[\s-]?1|sde[\s-]?i)\b/i.test(
+      combinedJd
+    );
+  const seniorTitleMention =
+    /\b(senior|sr\.?|staff|principal|lead|architect|director|vp|vice\s+president|manager|head\s+of)\b/i.test(
+      String(job.title || '')
+    );
+
   let expScore = 80;
   if (reqExp) {
     const gap = reqExp.minYears - userExp;
-    if (gap <= 0) {
+    if (gap <= 0 || (isFresherProfile && entryLevelMention && reqExp.minYears <= 2)) {
       expScore = 100;
       reasons.push({
         impact: 75,
@@ -146,6 +156,18 @@ export function evaluateShouldIApply({
         text: `Experience gap exceeds threshold (${reqExp.minYears}+ yrs required vs ${userExp} yrs yours).`,
       });
     }
+  } else if (isFresherProfile && entryLevelMention) {
+    expScore = 100;
+    reasons.push({
+      impact: 75,
+      text: 'Entry-level / fresher-friendly role aligned with your Fresher profile.',
+    });
+  } else if (isFresherProfile && seniorTitleMention) {
+    expScore = 25;
+    reasons.push({
+      impact: 85,
+      text: 'Title indicates Senior/Lead level while Fresher Mode is active.',
+    });
   }
 
   // 4. Salary check
@@ -179,6 +201,8 @@ export function evaluateShouldIApply({
   const locLower = String(job.location || '').toLowerCase();
   const isRemote = /\bremote\b/i.test(`${locLower} ${job.title || ''}`);
   const allowedLocs = (dealbreakers.allowedLocations || []).map((l) => l.toLowerCase()).filter(Boolean);
+  const homeCountryLower = String(profile.country || '').trim().toLowerCase();
+  const homeCityLower = String(profile.city || '').trim().toLowerCase();
   if (isRemote) {
     locationScore = 100;
     reasons.push({ impact: 65, text: 'Remote-friendly role.' });
@@ -198,6 +222,20 @@ export function evaluateShouldIApply({
       reasons.push({
         impact: 89,
         text: `Location (${job.location}) is outside your allowed locations and relocation is off.`,
+      });
+    }
+  } else if (locLower) {
+    if (
+      (homeCountryLower && locLower.includes(homeCountryLower)) ||
+      (homeCityLower && locLower.includes(homeCityLower))
+    ) {
+      locationScore = 100;
+      reasons.push({ impact: 65, text: `Matches your preferred WFO / local country (${job.location}).` });
+    } else if (profile.willingToRelocate) {
+      locationScore = 85;
+      reasons.push({
+        impact: 55,
+        text: `International / onsite location (${job.location}); Open to Relocate is enabled.`,
       });
     }
   }

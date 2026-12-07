@@ -44,11 +44,12 @@ export function GrowthPage() {
 
   // LinkedIn Helper form
   const [liForm, setLiForm] = useState({
-    targetRole: 'Senior Backend Engineer',
+    targetRole: 'Software Engineer',
     section: 'headline',
     currentText: '',
     useAi: true,
   });
+  const [liRoleEdited, setLiRoleEdited] = useState(false);
   const [liResult, setLiResult] = useState(null);
 
   // Google Gmail Draft & Calendar forms
@@ -101,6 +102,20 @@ export function GrowthPage() {
     queryKey: ['drafts', 'for-gmail'],
     queryFn: () => api.get('/drafts'),
   });
+
+  const { data: profileData } = useQuery({
+    queryKey: ['profile'],
+    queryFn: () => api.get('/profile'),
+  });
+
+  useEffect(() => {
+    const p = profileData?.profile;
+    if (!p || liRoleEdited) return;
+    const derived =
+      p.currentTitle ||
+      (p.isFresher ? 'Software Developer (Fresher)' : 'Software Engineer');
+    setLiForm((prev) => ({ ...prev, targetRole: derived }));
+  }, [profileData?.profile, liRoleEdited]);
 
   const jobs = jobsData?.jobs || [];
   const cards = cardsData?.cards || [];
@@ -419,7 +434,10 @@ export function GrowthPage() {
                 required
                 placeholder="Target Role *"
                 value={liForm.targetRole}
-                onChange={(e) => setLiForm((p) => ({ ...p, targetRole: e.target.value }))}
+                onChange={(e) => {
+                  setLiRoleEdited(true);
+                  setLiForm((p) => ({ ...p, targetRole: e.target.value }));
+                }}
                 className="input-field"
               />
               <select

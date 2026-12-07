@@ -17,11 +17,12 @@ import { decryptJobDoc, decryptResumeDoc, encryptResumeFields } from '../../serv
 import {
   deleteEncryptedResumeFile,
   readEncryptedResumeFile,
-  saveEncryptedResumeFile,
 } from '../../services/encryptedStorage.js';
+import { saveUploadedMasterResume } from '../../services/masterResumeService.js';
 import { signFileDownloadToken, verifyFileDownloadToken } from '../../utils/encryption.js';
 import { recordAuditLog } from '../../services/auditService.js';
 import { analyzeResumeForAts, buildAtsFixedResumeText } from '../../services/atsChecker.js';
+import { rescoreInboxForUser } from '../../services/jobDiscovery.js';
 
 const router = express.Router();
 router.use(requireAuth);
@@ -112,65 +113,15 @@ router.post(
       throw ApiError.badRequest('Please select a PDF or DOCX file to upload.', undefined, 'NO_FILE');
     }
 
-    const { text: rawText, fileType } = await extractTextFromResumeBuffer({
-      buffer: req.file.buffer,
-      originalName: req.file.originalname,
-      mimeType: req.file.mimetype,
-    });
-
-    const structured = parseResumeSections(rawText);
-    const title = req.body?.title?.trim() || 'Master Resume';
-
-    const existing = await Resume.findOne({ userId: req.user.id, isMaster: true });
-    const oldFileKey = existing?.encryptedFileKey || '';
-
-    const { storageKey } = await saveEncryptedResumeFile({
-      buffer: req.file.buffer,
-      dekBuffer: req.userDek,
-    });
-
-    const mimeType =
-      fileType === 'pdf'
-        ? 'application/pdf'
-        : 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
-
-    const encryptedFields = encryptResumeFields(
-      {
-        originalFileName: req.file.originalname,
-        rawText,
-        structured,
-      },
-      req.userDek
-    );
-
-    const saved = await Resume.findOneAndUpdate(
-      { userId: req.user.id, isMaster: true },
-      {
-        $set: {
-          userId: req.user.id,
-          isMaster: true,
-          isBaseVersion: true,
-          title,
-          mimeType,
-          encryptedFileKey: storageKey,
-          ...encryptedFields,
-        },
-      },
-      { new: true, upsert: true, runValidators: true }
-    ).lean();
-
-    if (oldFileKey && oldFileKey !== storageKey) {
-      await deleteEncryptedResumeFile(oldFileKey);
-    }
-
-    await recordAuditLog({
+    const { resume } = await saveUploadedMasterResume({
       userId: req.user.id,
-      action: 'RESUME_UPLOADED',
+      userDek: req.userDek,
+      file: req.file,
+      title: req.body?.title?.trim() || 'Master Resume',
       req,
-      metadata: { resumeId: String(saved._id), fileType },
     });
 
-    return sendSuccess(res, { resume: decryptResumeDoc(saved, req.userDek) }, 201);
+    return sendSuccess(res, { resume }, 201);
   })
 );
 
@@ -199,6 +150,10 @@ router.put(
         metadata: { resumeId: String(existing._id) },
       });
 
+      await rescoreInboxForUser({ userId: req.user.id, userDek: req.userDek }).catch(() => ({
+        updatedCount: 0,
+      }));
+
       return sendSuccess(res, { resume: decryptResumeDoc(existing.toObject(), req.userDek) });
     }
 
@@ -218,6 +173,10 @@ router.put(
       req,
       metadata: { resumeId: String(created._id) },
     });
+
+    await rescoreInboxForUser({ userId: req.user.id, userDek: req.userDek }).catch(() => ({
+      updatedCount: 0,
+    }));
 
     return sendSuccess(res, { resume: decryptResumeDoc(created.toObject(), req.userDek) }, 201);
   })

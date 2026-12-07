@@ -37,6 +37,24 @@ const discoveredJobSchema = new mongoose.Schema(
 
     salaryRangeText: { type: String, trim: true, default: '' },
     postedDate: { type: Date, default: null },
+    workMode: {
+      type: String,
+      enum: ['remote', 'wfo', 'hybrid', 'unknown'],
+      default: 'unknown',
+      index: true,
+    },
+    jobType: {
+      type: String,
+      enum: ['full_time', 'internship', 'contract'],
+      default: 'full_time',
+      index: true,
+    },
+    region: {
+      type: String,
+      enum: ['india', 'worldwide', 'other_countries'],
+      default: 'other_countries',
+      index: true,
+    },
     matchScore: { type: Number, min: 0, max: 100, default: 0 },
     verdict: { type: String, enum: ['Yes', 'Maybe', 'No'], default: 'Maybe' },
     verdictReasons: { type: [String], default: [] },
@@ -60,5 +78,6 @@ const discoveredJobSchema = new mongoose.Schema(
 
 discoveredJobSchema.index({ userId: 1, canonicalUrlHash: 1 }, { unique: true });
 discoveredJobSchema.index({ userId: 1, status: 1, matchScore: -1 });
+discoveredJobSchema.index({ userId: 1, status: 1, region: 1, jobType: 1, workMode: 1 });
 
 export const DiscoveredJob = mongoose.model('DiscoveredJob', discoveredJobSchema);

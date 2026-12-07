@@ -1,7 +1,9 @@
 import express from 'express';
 import mongoose from 'mongoose';
+import multer from 'multer';
 import { z } from 'zod';
 import { Profile } from '../../models/Profile.js';
+import { Resume } from '../../models/Resume.js';
 import { User } from '../../models/User.js';
 import { SavedAnswer } from '../../models/SavedAnswer.js';
 import { AnswerHistory } from '../../models/AnswerHistory.js';
@@ -14,6 +16,7 @@ import { encryptField } from '../../utils/encryption.js';
 import {
   decryptAnswerHistoryDoc,
   decryptProfileDoc,
+  decryptResumeDoc,
   decryptSavedAnswerDoc,
   encryptAnswerHistoryFields,
   encryptProfileFields,
@@ -23,9 +26,20 @@ import {
   detectAnswerConflicts,
   inferConceptKey,
 } from '../../services/answerHistoryService.js';
+import {
+  extractProfileFromResume,
+  extractTextFromResumeBuffer,
+} from '../../services/resumeParser.js';
+import { saveUploadedMasterResume } from '../../services/masterResumeService.js';
+import { rescoreInboxForUser } from '../../services/jobDiscovery.js';
 
 const router = express.Router();
 router.use(requireAuth);
+
+const resumeUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 5 * 1024 * 1024 },
+});
 
 const safeUrlSchema = z
   .string()
@@ -58,6 +72,7 @@ const profileUpdateSchema = z.object({
   currentCompany: z.string().trim().max(160).optional(),
   currentTitle: z.string().trim().max(160).optional(),
   totalExperience: z.coerce.number().min(0).max(60).optional(),
+  isFresher: z.boolean().optional(),
   noticePeriod: z.string().trim().max(80).optional(),
   currentCTC: z.string().trim().max(80).optional(),
   expectedCTC: z.string().trim().max(80).optional(),
@@ -141,6 +156,7 @@ router.put(
       'currentCompany',
       'currentTitle',
       'totalExperience',
+      'isFresher',
       'noticePeriod',
       'education',
       'college',
@@ -180,7 +196,191 @@ router.put(
       await User.findByIdAndUpdate(req.user.id, { $set: { name: plainUpdates.name } });
     }
 
+    await rescoreInboxForUser({ userId: req.user.id, userDek: req.userDek }).catch(() => ({
+      updatedCount: 0,
+    }));
+
     return sendSuccess(res, { profile: decryptProfileDoc(profile, req.userDek) });
+  })
+);
+
+function mergeProfileExtraction(currentProfile, extracted, overwriteExisting = false) {
+  const merged = {};
+  const scalarKeys = [
+    'name',
+    'email',
+    'phone',
+    'city',
+    'state',
+    'country',
+    'pin',
+    'linkedin',
+    'github',
+    'portfolio',
+    'currentCompany',
+    'currentTitle',
+    'noticePeriod',
+    'education',
+    'college',
+    'graduationYear',
+  ];
+
+  for (const key of scalarKeys) {
+    const candidate = extracted[key];
+    if (candidate === undefined || candidate === null || candidate === '') continue;
+    const existingVal = currentProfile?.[key];
+    const hasExisting = existingVal !== undefined && existingVal !== null && String(existingVal).trim() !== '';
+    if (overwriteExisting || !hasExisting) {
+      merged[key] = candidate;
+    }
+  }
+
+  if (extracted.isFresher !== undefined && (overwriteExisting || currentProfile?.isFresher === undefined || currentProfile?.totalExperience === 0)) {
+    merged.isFresher = Boolean(extracted.isFresher);
+  }
+  if (extracted.totalExperience !== undefined && (overwriteExisting || currentProfile?.totalExperience === undefined)) {
+    merged.totalExperience = extracted.totalExperience;
+  }
+  if (extracted.willingToRelocate) {
+    merged.willingToRelocate = true;
+  }
+
+  if (Array.isArray(extracted.skills) && extracted.skills.length > 0) {
+    const baseSkills = overwriteExisting ? [] : (currentProfile?.skills || []);
+    const seen = new Set(baseSkills.map((s) => s.toLowerCase()));
+    const combined = [...baseSkills];
+    for (const s of extracted.skills) {
+      if (!seen.has(s.toLowerCase())) {
+        seen.add(s.toLowerCase());
+        combined.push(s);
+      }
+    }
+    merged.skills = combined.slice(0, 100);
+  }
+
+  return merged;
+}
+
+router.post(
+  '/import-resume',
+  resumeUpload.single('file'),
+  asyncHandler(async (req, res) => {
+    const overwriteExisting =
+      req.body?.overwriteExisting === true || req.body?.overwriteExisting === 'true';
+    const saveToProfile =
+      req.body?.saveToProfile !== false && req.body?.saveToProfile !== 'false';
+    const alsoSaveMasterResume =
+      req.body?.alsoSaveMasterResume !== false && req.body?.alsoSaveMasterResume !== 'false';
+
+    let rawText = '';
+    let hyperlinks = [];
+    let masterResumeSaved = false;
+
+    if (req.file) {
+      if (alsoSaveMasterResume) {
+        const uploaded = await saveUploadedMasterResume({
+          userId: req.user.id,
+          userDek: req.userDek,
+          file: req.file,
+          title: 'Master Resume',
+          req,
+        });
+        rawText = uploaded.rawText;
+        hyperlinks = uploaded.hyperlinks;
+        masterResumeSaved = true;
+      } else {
+        const parsedFile = await extractTextFromResumeBuffer({
+          buffer: req.file.buffer,
+          originalName: req.file.originalname,
+          mimeType: req.file.mimetype,
+        });
+        rawText = parsedFile.text;
+        hyperlinks = parsedFile.hyperlinks;
+      }
+    } else if (req.body?.useMasterResume === true || req.body?.useMasterResume === 'true') {
+      const masterDoc = await Resume.findOne({ userId: req.user.id, isMaster: true }).lean();
+      const master = decryptResumeDoc(masterDoc, req.userDek);
+      if (!master?.rawText) {
+        throw ApiError.badRequest(
+          'No Master Resume found yet. Please upload a PDF or DOCX resume file.',
+          undefined,
+          'MASTER_RESUME_MISSING'
+        );
+      }
+      rawText = master.rawText;
+      hyperlinks = Array.isArray(master.structured?.links) ? master.structured.links : [];
+    } else {
+      throw ApiError.badRequest(
+        'Please attach a PDF or DOCX resume file to autofill your profile.',
+        undefined,
+        'NO_FILE'
+      );
+    }
+
+    const extracted = extractProfileFromResume({ rawText, hyperlinks });
+
+    let existingProfileDoc = await Profile.findOne({ userId: req.user.id }).lean();
+    if (!existingProfileDoc) {
+      const created = await Profile.create({
+        userId: req.user.id,
+        name: req.user.name,
+        emailEncrypted: encryptField(req.user.email, req.userDek),
+      });
+      existingProfileDoc = created.toObject();
+    }
+    const existingProfile = decryptProfileDoc(existingProfileDoc, req.userDek);
+    const updates = mergeProfileExtraction(existingProfile, extracted, overwriteExisting);
+
+    if (!saveToProfile) {
+      return sendSuccess(res, {
+        extracted,
+        updates,
+        profile: { ...existingProfile, ...updates },
+        masterResumeSaved,
+      });
+    }
+
+    const plainKeys = [
+      'name',
+      'currentCompany',
+      'currentTitle',
+      'totalExperience',
+      'isFresher',
+      'noticePeriod',
+      'education',
+      'college',
+      'graduationYear',
+      'skills',
+      'willingToRelocate',
+    ];
+    const plainUpdates = {};
+    for (const key of plainKeys) {
+      if (updates[key] !== undefined) plainUpdates[key] = updates[key];
+    }
+    const encryptedUpdates = encryptProfileFields(updates, req.userDek);
+
+    const savedDoc = await Profile.findOneAndUpdate(
+      { userId: req.user.id },
+      { $set: { ...plainUpdates, ...encryptedUpdates } },
+      { new: true, upsert: true, runValidators: true }
+    ).lean();
+
+    if (plainUpdates.name) {
+      await User.findByIdAndUpdate(req.user.id, { $set: { name: plainUpdates.name } });
+    }
+
+    const inboxRescored = await rescoreInboxForUser({
+      userId: req.user.id,
+      userDek: req.userDek,
+    }).catch(() => ({ updatedCount: 0 }));
+
+    return sendSuccess(res, {
+      extracted,
+      updates,
+      profile: decryptProfileDoc(savedDoc, req.userDek),
+      masterResumeSaved,
+      inboxRescored,
+    });
   })
 );
 

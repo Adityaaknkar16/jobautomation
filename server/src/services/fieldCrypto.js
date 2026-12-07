@@ -48,6 +48,7 @@ export function decryptProfileDoc(doc, dek) {
     currentCompany: doc.currentCompany || '',
     currentTitle: doc.currentTitle || '',
     totalExperience: doc.totalExperience ?? 0,
+    isFresher: Boolean(doc.isFresher),
     noticePeriod: doc.noticePeriod || '',
     currentCTC: decryptField(doc.currentCTCEncrypted, dek),
     expectedCTC: decryptField(doc.expectedCTCEncrypted, dek),
@@ -304,8 +305,89 @@ export function encryptDiscoveredJobFields({ link, location, description }, dek)
   };
 }
 
+const INDIA_LOCATION_REGEX =
+  /\b(india|bengaluru|bangalore|pune|mumbai|hyderabad|chennai|delhi|new delhi|ncr|noida|gurugram|gurgaon|kolkata|ahmedabad|jaipur|kochi|indore|chandigarh|coimbatore|nagpur|surat|thiruvananthapuram|trivandrum|bhubaneswar)\b/i;
+const INTERNSHIP_REGEX =
+  /\b(intern(?:ship)?|trainee|apprentice|co-?op|summer analyst|student trainee)\b/i;
+const WORLDWIDE_REGEX =
+  /\b(worldwide|anywhere|global remote|work from anywhere|remote\s*\(global\)|remote\s*-\s*anywhere|all countries)\b/i;
+
+export function inferDiscoveredJobTaxonomy({
+  title = '',
+  location = '',
+  description = '',
+  commitment = '',
+  employmentType = '',
+  workplaceType = '',
+} = {}) {
+  const titleAndType = `${title} ${commitment} ${employmentType}`;
+  let jobType = 'full_time';
+  if (INTERNSHIP_REGEX.test(titleAndType)) {
+    jobType = 'internship';
+  } else if (/\b(contract|freelance|part[\s-]?time)\b/i.test(titleAndType)) {
+    jobType = 'contract';
+  }
+
+  const wpLower = String(workplaceType || '').toLowerCase();
+  const primaryModeBlob = `${location} ${title}`;
+  let workMode = 'unknown';
+
+  if (wpLower.includes('hybrid') || /\bhybrid\b/i.test(primaryModeBlob)) {
+    workMode = 'hybrid';
+  } else if (
+    wpLower.includes('on-site') ||
+    wpLower.includes('onsite') ||
+    /\b(on[-\s]?site|in[-\s]?office|wfo|work from office|in-person)\b/i.test(primaryModeBlob)
+  ) {
+    workMode = 'wfo';
+  } else if (
+    wpLower.includes('remote') ||
+    /\b(remote|work from home|wfh|distributed|anywhere|worldwide)\b/i.test(primaryModeBlob)
+  ) {
+    workMode = 'remote';
+  } else {
+    const descHead = String(description || '').slice(0, 500);
+    if (/\bhybrid\b/i.test(descHead)) {
+      workMode = 'hybrid';
+    } else if (
+      /\b(on[-\s]?site|in[-\s]?office|wfo|work from office|in-person|no[-\s]+remote|not\s+remote)\b/i.test(
+        descHead
+      )
+    ) {
+      workMode = 'wfo';
+    } else if (/\b(remote|work from home|wfh|work from anywhere)\b/i.test(descHead)) {
+      workMode = 'remote';
+    } else if (String(location || '').trim()) {
+      workMode = 'wfo';
+    }
+  }
+
+  const locBlob = `${location} ${title}`;
+  const fallbackGeo = !String(location || '').trim() ? String(description).slice(0, 300) : '';
+  let region = 'other_countries';
+  if (INDIA_LOCATION_REGEX.test(locBlob) || (fallbackGeo && INDIA_LOCATION_REGEX.test(fallbackGeo))) {
+    region = 'india';
+  } else if (
+    WORLDWIDE_REGEX.test(locBlob) ||
+    (workMode === 'remote' && (!String(location || '').trim() || /^remote$/i.test(String(location).trim())))
+  ) {
+    region = 'worldwide';
+  }
+
+  return { workMode, jobType, region };
+}
+
 export function decryptDiscoveredJobDoc(doc, dek) {
   if (!doc) return null;
+  const link = decryptField(doc.linkEncrypted, dek);
+  const location = decryptField(doc.locationEncrypted, dek);
+  const description = decryptField(doc.descriptionEncrypted, dek);
+  const inferred = inferDiscoveredJobTaxonomy({
+    title: doc.title,
+    location,
+    description,
+  });
+
   return {
     _id: doc._id,
     userId: doc.userId,
@@ -315,9 +397,12 @@ export function decryptDiscoveredJobDoc(doc, dek) {
     title: doc.title,
     canonicalUrlHash: doc.canonicalUrlHash,
     jdFingerprint: doc.jdFingerprint || '',
-    link: decryptField(doc.linkEncrypted, dek),
-    location: decryptField(doc.locationEncrypted, dek),
-    description: decryptField(doc.descriptionEncrypted, dek),
+    link,
+    location,
+    description,
+    workMode: doc.workMode && doc.workMode !== 'unknown' ? doc.workMode : inferred.workMode,
+    jobType: doc.jobType || inferred.jobType,
+    region: doc.region || inferred.region,
     salaryRangeText: doc.salaryRangeText || '',
     postedDate: doc.postedDate || null,
     matchScore: doc.matchScore ?? 0,
