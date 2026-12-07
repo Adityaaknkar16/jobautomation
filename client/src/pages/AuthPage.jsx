@@ -7,7 +7,6 @@ import {
   KeyRound,
   Moon,
   ShieldAlert,
-  ShieldCheck,
   Sun,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.jsx';
@@ -379,14 +378,6 @@ export function AuthPage() {
               </button>
             </div>
           )}
-
-          <div className="mt-5 flex items-start gap-2 rounded-lg bg-slate-50 p-3 text-xs text-slate-600 dark:bg-slate-800/50 dark:text-slate-400">
-            <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
-            <span>
-              Argon2id passwords, WebAuthn passkeys, rotating <code>httpOnly</code> refresh
-              sessions, and AES-256-GCM envelope encryption.
-            </span>
-          </div>
         </div>
       </div>
     </div>
