@@ -48,6 +48,8 @@ services:
         value: google/gemma-4-26b-a4b-it
       - key: OPENROUTER_API_KEY
         sync: false
+      - key: GEMINI_DEFAULT_MODEL
+        value: gemini-3.5-flash-lite
       - key: GEMINI_API_KEY
         sync: false
       - key: GOOGLE_CLIENT_ID

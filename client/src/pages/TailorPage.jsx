@@ -93,15 +93,19 @@ export function TailorPage() {
   };
 
   const handleExport = async (format) => {
-    await api.download(
-      `/export/${format}`,
-      {
-        rawText: editedText,
-        title: `${company || 'tailored'}-${jobTitle || 'resume'}`,
-        templateStyle,
-      },
-      `${(company || 'tailored').replace(/\s+/g, '_')}_resume.${format}`
-    );
+    try {
+      await api.download(
+        `/export/${format}`,
+        {
+          rawText: editedText,
+          title: `${company || 'tailored'}-${jobTitle || 'resume'}`,
+          templateStyle,
+        },
+        `${(company || 'tailored').replace(/\s+/g, '_')}_resume.${format}`
+      );
+    } catch (err) {
+      setError(err.message || `Export ${format.toUpperCase()} failed.`);
+    }
   };
 
   return (
@@ -111,8 +115,7 @@ export function TailorPage() {
           Resume Tailoring & ATS Exports
         </h1>
         <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-          Tailor your resume against any job description using only verified facts from your Master
-          Resume, then export ATS-safe PDF or DOCX.
+          Tailor your resume against any job description and export PDF or DOCX.
         </p>
       </div>
 

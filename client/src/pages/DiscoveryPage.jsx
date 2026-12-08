@@ -504,8 +504,8 @@ export function DiscoveryPage() {
             <span>Job Discovery &amp; Quality Inbox</span>
           </h1>
           <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-            Pull public ATS boards and developer job APIs cleanly with robots.txt checks, quality
-            flags, and human-in-the-loop "Should I Apply?" verdicts.
+            Browse open positions across job boards, filter by country or work mode, and save roles
+            to your tracker.
           </p>
         </div>
 
@@ -1287,7 +1287,7 @@ export function DiscoveryPage() {
                             type="button"
                             onClick={() => dismissInboxJobMutation.mutate(job._id)}
                             disabled={dismissInboxJobMutation.isPending}
-                            className="btn-secondary px-3 py-1.5 text-xs text-slate-500 hover:text-rose-600"
+                            className="btn-secondary px-3 py-1.5 text-xs text-slate-500 hover:text-rose-600 dark:text-slate-400 dark:hover:text-rose-400"
                           >
                             <XCircle className="h-3.5 w-3.5" />
                             <span>Dismiss</span>
@@ -1311,10 +1311,6 @@ export function DiscoveryPage() {
               <Plus className="h-4 w-4 text-brand-600" />
               <span>Add Public Job Source</span>
             </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              Only documented public ATS JSON boards and open developer feeds are supported. All
-              requests honor robots.txt and rate limits.
-            </p>
 
             <div>
               <label className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300">
@@ -1537,9 +1533,8 @@ export function DiscoveryPage() {
                 Deep Search Links (Safe New-Tab Launch)
               </h2>
               <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                To respect ToS and keep your accounts safe, JobPilot never scrapes LinkedIn,
-                Naukri, Indeed, Wellfound, or X/Twitter. Launch your filtered searches in a new tab
-                and paste promising listings on the right.
+                Launch your filtered searches in a new tab and paste promising listings on the
+                right.
               </p>
             </div>
 
@@ -1616,8 +1611,7 @@ export function DiscoveryPage() {
               <span>Paste Job Link or Description</span>
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Saves straight to your encrypted Tracker with automatic duplicate detection and an
-              initial posting snapshot.
+              Save directly to your Job Tracker with automatic duplicate detection.
             </p>
 
             {duplicateMatches.length > 0 && (
@@ -1628,7 +1622,7 @@ export function DiscoveryPage() {
                 <ul className="list-disc space-y-0.5 pl-4">
                   {duplicateMatches.map((m) => (
                     <li key={m.jobId}>
-                      {m.company} — {m.title} ({m.reason})
+                      {m.company} — {m.title} ({(m.reasons || []).join(' · ') || 'Possible duplicate'})
                     </li>
                   ))}
                 </ul>

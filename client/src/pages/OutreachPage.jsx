@@ -114,8 +114,7 @@ export function OutreachPage() {
           Outreach Drafts & Cover-Letter Library
         </h1>
         <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-          Draft cold emails, cover letters, recruiter notes, and follow-ups. Nothing is ever sent
-          automatically—copy or open in your mail client after reviewing.
+          Draft cold emails, cover letters, recruiter notes, and follow-ups.
         </p>
       </div>
 

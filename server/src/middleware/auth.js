@@ -31,19 +31,22 @@ export function signTwoFactorChallengeToken(userId) {
 
 export function setSessionCookies(res, { accessToken, refreshToken }) {
   const sameSite = env.isProd ? 'none' : 'lax';
+  const sessionMaxAgeMs = env.refreshTokenExpiresDays * 24 * 60 * 60 * 1000;
   res.cookie(env.accessCookieName, accessToken, {
     httpOnly: true,
     secure: env.isProd,
     sameSite,
     path: '/',
-    maxAge: 20 * 60 * 1000,
+    // Keep the cookie as long as the refresh session so expired access JWTs return TOKEN_EXPIRED
+    // and trigger transparent client refresh instead of silently disappearing after 20 minutes.
+    maxAge: sessionMaxAgeMs,
   });
   res.cookie(env.refreshCookieName, refreshToken, {
     httpOnly: true,
     secure: env.isProd,
     sameSite,
     path: '/api/v1/auth',
-    maxAge: env.refreshTokenExpiresDays * 24 * 60 * 60 * 1000,
+    maxAge: sessionMaxAgeMs,
   });
   return issueCsrfCookie(res);
 }

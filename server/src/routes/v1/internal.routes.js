@@ -57,8 +57,13 @@ router.post(
 
     const summary = [];
     for (const [userId, sourceIds] of userSourceMap.entries()) {
-      const resUser = await runDiscoveryForUser({ userId, sourceIds });
-      summary.push({ userId, sourcesProcessed: resUser.length });
+      try {
+        const resUser = await runDiscoveryForUser({ userId, sourceIds });
+        summary.push({ userId, sourcesProcessed: resUser.length });
+      } catch (err) {
+        console.error(`[internal/discovery] Failed for user ${userId}:`, err);
+        summary.push({ userId, error: err?.message || 'Discovery failed' });
+      }
     }
 
     return sendSuccess(res, { usersProcessed: summary.length, summary });
@@ -76,8 +81,12 @@ router.post(
     for (const alert of enabledAlerts) {
       const lastSent = alert.lastDigestSentAt ? new Date(alert.lastDigestSentAt).getTime() : 0;
       if (now - lastSent < twentyHoursMs) continue;
-      await sendDailyDigestForUser({ userId: alert.userId });
-      sentCount += 1;
+      try {
+        await sendDailyDigestForUser({ userId: alert.userId });
+        sentCount += 1;
+      } catch (err) {
+        console.error(`[internal/digest] Failed for user ${alert.userId}:`, err);
+      }
     }
 
     return sendSuccess(res, { sentCount });

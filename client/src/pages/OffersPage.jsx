@@ -91,7 +91,7 @@ export function OffersPage() {
         benefitsValueAnnual: '',
         notes: '',
       }));
-      setMsg({ type: 'success', text: 'Offer saved encrypted and added to comparison matrix.' });
+      setMsg({ type: 'success', text: 'Offer saved and added to comparison matrix.' });
     },
     onError: (err) => setMsg({ type: 'error', text: err.message }),
   });
@@ -152,8 +152,8 @@ export function OffersPage() {
           <span>Salary &amp; Offer Comparison Vault</span>
         </h1>
         <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-          Store offer compensation encrypted with your personal DEK, normalize Year-1 vs 4-year total
-          comp after vesting cliffs and cost-of-living index, and draft counter-offer emails.
+          Normalize Year-1 vs 4-year total compensation after vesting cliffs and cost-of-living index,
+          and draft counter-offer emails.
         </p>
       </div>
 
@@ -305,7 +305,7 @@ export function OffersPage() {
         <form onSubmit={handleSubmitOffer} className="card space-y-4 p-5 lg:col-span-6">
           <h2 className="flex items-center gap-2 text-base font-semibold text-slate-900 dark:text-white">
             <Plus className="h-4 w-4 text-brand-600" />
-            <span>Add Job Offer (AES-256-GCM Encrypted)</span>
+            <span>Add Job Offer</span>
           </h2>
 
           <div className="grid gap-3 sm:grid-cols-2">
@@ -528,7 +528,7 @@ export function OffersPage() {
             disabled={createOfferMutation.isPending}
             className="btn-primary w-full"
           >
-            {createOfferMutation.isPending ? 'Encrypting & Saving...' : 'Save Offer'}
+            {createOfferMutation.isPending ? 'Saving...' : 'Save Offer'}
           </button>
         </form>
 
@@ -539,8 +539,7 @@ export function OffersPage() {
             <span>Negotiation &amp; Counter-Offer Script Draft</span>
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            Generate polite talking points and an editable counter-offer email backed strictly by
-            your saved numbers (never auto-sent).
+            Generate talking points and a counter-offer email draft from your saved offer numbers.
           </p>
 
           <select

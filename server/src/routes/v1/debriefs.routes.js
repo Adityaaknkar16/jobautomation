@@ -129,11 +129,15 @@ router.patch(
       if (req.body[k] !== undefined) plain[k] = req.body[k];
     }
 
-    const updated = await InterviewDebrief.findOneAndUpdate(
-      { _id: req.params.id, userId: req.user.id },
-      { $set: { ...plain, ...encrypted } },
-      { new: true, runValidators: true }
-    ).lean();
+    const updates = { ...plain, ...encrypted };
+    const updated =
+      Object.keys(updates).length > 0
+        ? await InterviewDebrief.findOneAndUpdate(
+            { _id: req.params.id, userId: req.user.id },
+            { $set: updates },
+            { new: true, runValidators: true }
+          ).lean()
+        : await InterviewDebrief.findOne({ _id: req.params.id, userId: req.user.id }).lean();
 
     if (!updated) throw ApiError.notFound('Interview debrief not found.');
     return sendSuccess(res, { debrief: decryptDebriefDoc(updated, req.userDek) });

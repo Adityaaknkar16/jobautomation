@@ -46,6 +46,21 @@ const compensationSchema = z.object({
   notes: z.string().max(5000).optional().default(''),
 });
 
+const compensationPatchSchema = z.object({
+  baseSalary: z.coerce.number().min(0).optional(),
+  signingBonus: z.coerce.number().min(0).optional(),
+  annualBonusTarget: z.coerce.number().min(0).optional(),
+  annualBonusPct: z.coerce.number().min(0).max(200).optional(),
+  equityTotal: z.coerce.number().min(0).optional(),
+  equityVestYears: z.coerce.number().min(1).max(10).optional(),
+  equityCliffYears: z.coerce.number().min(0).max(4).optional(),
+  relocationBonus: z.coerce.number().min(0).optional(),
+  benefitsValueAnnual: z.coerce.number().min(0).optional(),
+  taxRateEstimatePct: z.coerce.number().min(0).max(70).optional(),
+  costOfLivingIndex: z.coerce.number().min(20).max(400).optional(),
+  notes: z.string().max(5000).optional(),
+});
+
 const offerBodySchema = z.object({
   jobId: optionalObjectId,
   company: z.string().trim().min(1, 'Company is required').max(160),
@@ -58,7 +73,17 @@ const offerBodySchema = z.object({
   compensation: compensationSchema,
 });
 
-const offerPatchSchema = offerBodySchema.partial();
+const offerPatchSchema = z.object({
+  jobId: optionalObjectId,
+  company: z.string().trim().min(1, 'Company is required').max(160).optional(),
+  role: z.string().trim().min(1, 'Role is required').max(200).optional(),
+  location: z.string().trim().max(160).optional(),
+  remotePolicy: z.enum(OFFER_REMOTE_POLICIES).optional(),
+  currency: z.string().trim().min(2).max(10).optional(),
+  status: z.enum(OFFER_STATUSES).optional(),
+  decisionDeadline: z.union([z.null(), z.literal(''), z.coerce.date()]).optional(),
+  compensation: compensationPatchSchema.optional(),
+});
 
 const negotiationSchema = z.object({
   targetAsk: z.string().trim().max(500).optional().default(''),
@@ -123,6 +148,16 @@ router.patch(
   asyncHandler(async (req, res) => {
     const existing = await Offer.findOne({ _id: req.params.id, userId: req.user.id });
     if (!existing) throw ApiError.notFound('Offer not found.');
+
+    if (req.body.jobId !== undefined) {
+      if (req.body.jobId) {
+        const ownedJob = await Job.exists({ _id: req.body.jobId, userId: req.user.id });
+        if (!ownedJob) throw ApiError.notFound('Referenced job not found.');
+        existing.jobId = req.body.jobId;
+      } else {
+        existing.jobId = null;
+      }
+    }
 
     const decoded = decryptOfferDoc(existing.toObject(), req.userDek);
     for (const k of ['company', 'role', 'location', 'remotePolicy', 'status', 'decisionDeadline']) {

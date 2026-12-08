@@ -54,9 +54,14 @@ router.put(
       }
     }
 
+    const updateOp =
+      Object.keys(updates).length > 0
+        ? { $set: updates }
+        : { $setOnInsert: { userId: req.user.id } };
+
     const settings = await AlertSettings.findOneAndUpdate(
       { userId: req.user.id },
-      { $set: updates },
+      updateOp,
       { new: true, upsert: true, runValidators: true }
     ).lean();
 

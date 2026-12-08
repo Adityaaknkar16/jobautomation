@@ -5,7 +5,6 @@ import {
   Download,
   FileSearch,
   FileText,
-  Info,
   Plus,
   Save,
   Trash2,
@@ -134,12 +133,19 @@ export function ResumePage() {
       setAtsFixedText(res.fixedText || '');
       setAtsReport(res.atsReport);
       queryClient.invalidateQueries({ queryKey: ['resumes'] });
-      setStatusMsg({ type: 'success', text: 'Saved ATS-safe version and exporting PDF.' });
-      await api.download(
-        '/export/pdf',
-        { rawText: res.fixedText, title: 'ATS-Safe-Resume', templateStyle },
-        'ATS-Safe-Resume.pdf'
-      );
+      try {
+        await api.download(
+          '/export/pdf',
+          { rawText: res.fixedText, title: 'ATS-Safe-Resume', templateStyle },
+          'ATS-Safe-Resume.pdf'
+        );
+        setStatusMsg({ type: 'success', text: 'Saved ATS-safe version and exported PDF.' });
+      } catch (err) {
+        setStatusMsg({
+          type: 'error',
+          text: err.message || 'Saved ATS-safe version, but PDF export failed.',
+        });
+      }
     },
     onError: (err) => setStatusMsg({ type: 'error', text: err.message }),
   });
@@ -166,11 +172,15 @@ export function ResumePage() {
   };
 
   const handleExport = async (format, textToExport, exportTitle = 'Resume') => {
-    await api.download(
-      `/export/${format}`,
-      { rawText: textToExport, title: exportTitle, templateStyle },
-      `${exportTitle.replace(/\s+/g, '_')}.${format}`
-    );
+    try {
+      await api.download(
+        `/export/${format}`,
+        { rawText: textToExport, title: exportTitle, templateStyle },
+        `${exportTitle.replace(/\s+/g, '_')}.${format}`
+      );
+    } catch (err) {
+      setStatusMsg({ type: 'error', text: err.message || `Export ${format.toUpperCase()} failed.` });
+    }
   };
 
   const resume = masterData?.resume;
@@ -210,15 +220,6 @@ export function ResumePage() {
             />
           </label>
         </div>
-      </div>
-
-      <div className="flex items-start gap-2.5 rounded-xl border border-brand-200 bg-brand-50/70 p-4 text-xs text-brand-900 dark:border-brand-900/50 dark:bg-brand-950/30 dark:text-brand-200">
-        <Info className="mt-0.5 h-4 w-4 shrink-0" />
-        <span>
-          <strong>Accuracy rule:</strong> Every tailored resume, ATS fix, cover letter, and form
-          answer is grounded strictly in your Master Resume and Profile. JobPilot never fabricates
-          experience.
-        </span>
       </div>
 
       {statusMsg.text && (

@@ -73,7 +73,7 @@ export function GrowthPage() {
     if (googleStatus === 'connected') {
       const prov = searchParams.get('provider') || 'Google';
       setActiveTab('google');
-      setMsg({ type: 'success', text: `Connected ${prov} via least-privilege OAuth.` });
+      setMsg({ type: 'success', text: `Connected ${prov}.` });
       setSearchParams({}, { replace: true });
     } else if (googleStatus === 'error') {
       const reason = searchParams.get('reason') || 'Authorization canceled or failed';
@@ -130,7 +130,7 @@ export function GrowthPage() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['growth', 'company-cards'] });
       queryClient.invalidateQueries({ queryKey: ['ai', 'spending'] });
-      setMsg({ type: 'success', text: 'Encrypted Company Research Card saved.' });
+      setMsg({ type: 'success', text: 'Company Research Card saved.' });
     },
     onError: (err) => setMsg({ type: 'error', text: err.message }),
   });
@@ -175,7 +175,7 @@ export function GrowthPage() {
       queryClient.invalidateQueries({ queryKey: ['drafts'] });
       setMsg({
         type: 'success',
-        text: `Draft saved inside your Gmail Drafts folder (ID: ${res.gmailDraftId}). Review and send inside Gmail manually.`,
+        text: `Draft saved inside your Gmail Drafts folder (ID: ${res.gmailDraftId}).`,
       });
     },
     onError: (err) => setMsg({ type: 'error', text: err.message }),
@@ -201,8 +201,8 @@ export function GrowthPage() {
           <span>Company Research, LinkedIn Helper &amp; Google Sync</span>
         </h1>
         <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-          Generate company briefings, optimize LinkedIn profile sections strictly from your Master
-          Resume, and optionally sync Gmail Drafts &amp; Google Calendar interviews.
+          Generate company briefings, optimize LinkedIn profile sections, and optionally sync Gmail
+          Drafts &amp; Google Calendar interviews.
         </p>
       </div>
 
@@ -423,8 +423,7 @@ export function GrowthPage() {
                 <span>LinkedIn Section Optimizer</span>
               </h2>
               <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                To respect LinkedIn ToS, JobPilot never accesses or edits your LinkedIn account
-                automatically — paste drafts here and copy-paste your chosen version manually.
+                Paste a LinkedIn section below to generate rewritten variations and keyword gaps.
               </p>
             </div>
 
@@ -548,10 +547,9 @@ export function GrowthPage() {
         <div className="space-y-6">
           {!googleCfg.configured && (
             <div className="card border-amber-200 bg-amber-50/70 p-4 text-xs text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-200">
-              Google OAuth client credentials (<code>GOOGLE_CLIENT_ID</code> and{' '}
-              <code>GOOGLE_CLIENT_SECRET</code>) are not configured in <code>.env</code>. You can
-              continue using JobPilot's encrypted Forwarding Inbox &amp; manual <code>mailto:</code>{' '}
-              flow without Google OAuth, or configure OAuth in <code>.env</code> whenever ready.
+              Google OAuth credentials (<code>GOOGLE_CLIENT_ID</code> and{' '}
+              <code>GOOGLE_CLIENT_SECRET</code>) are not configured on the server yet. You can still
+              use the Forwarding Inbox and <code>mailto:</code> links on the Outreach page.
             </div>
           )}
 
@@ -560,13 +558,13 @@ export function GrowthPage() {
               {
                 id: 'google_gmail',
                 title: 'Gmail Drafts Integration',
-                scopeNote: 'Least-privilege scope: gmail.compose (creates drafts only — never sends mail or reads your inbox).',
+                scopeNote: 'Creates email drafts in your Gmail Drafts folder.',
                 state: googleCfg.providers?.google_gmail,
               },
               {
                 id: 'google_calendar',
                 title: 'Google Calendar Interview Sync',
-                scopeNote: 'Least-privilege scope: calendar.events (creates scheduled interview blocks on request).',
+                scopeNote: 'Creates scheduled interview events on Google Calendar.',
                 state: googleCfg.providers?.google_calendar,
               },
             ].map((item) => (
@@ -677,7 +675,7 @@ export function GrowthPage() {
                 }
                 className="btn-primary w-full"
               >
-                Save as Gmail Draft (Never Auto-Sends)
+                Save as Gmail Draft
               </button>
             </form>
 

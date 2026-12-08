@@ -14,7 +14,7 @@ import { useTheme } from '../context/ThemeContext.jsx';
 import { api } from '../lib/api.js';
 
 export function AuthPage() {
-  const { login, verify2faLogin, loginWithPasskey, register } = useAuth();
+  const { login, verify2faLogin, loginWithPasskey, register, authError } = useAuth();
   const { theme, toggleTheme } = useTheme();
   const [mode, setMode] = useState('login'); // login | register | 2fa | forgot | reset | panic_alert
   const [form, setForm] = useState({ name: '', email: '', password: '', token: '', code: '' });
@@ -100,14 +100,38 @@ export function AuthPage() {
 
   return (
     <div className="flex min-h-screen flex-col items-center justify-center bg-slate-50 px-4 py-12 dark:bg-slate-950">
-      <button
-        type="button"
-        onClick={toggleTheme}
-        className="btn-secondary fixed right-4 top-4 px-3 py-2 text-xs"
-        aria-label="Toggle theme"
+      <div
+        className="fixed right-4 top-4 inline-flex items-center rounded-lg border border-slate-200 bg-white p-0.5 shadow-sm dark:border-slate-700 dark:bg-slate-900"
+        role="group"
+        aria-label="Color theme"
       >
-        {theme === 'dark' ? <Sun className="h-4 w-4 text-amber-400" /> : <Moon className="h-4 w-4" />}
-      </button>
+        <button
+          type="button"
+          onClick={() => theme !== 'light' && toggleTheme()}
+          className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium transition ${
+            theme === 'light'
+              ? 'bg-slate-100 text-slate-900'
+              : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
+          }`}
+          aria-pressed={theme === 'light'}
+        >
+          <Sun className="h-3.5 w-3.5 text-amber-500" />
+          <span>Light</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => theme !== 'dark' && toggleTheme()}
+          className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium transition ${
+            theme === 'dark'
+              ? 'bg-slate-800 text-white'
+              : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
+          }`}
+          aria-pressed={theme === 'dark'}
+        >
+          <Moon className="h-3.5 w-3.5 text-brand-500 dark:text-brand-400" />
+          <span>Dark</span>
+        </button>
+      </div>
 
       <div className="w-full max-w-md space-y-6">
         <div className="text-center">
@@ -117,9 +141,6 @@ export function AuthPage() {
           <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
             JobPilot
           </h1>
-          <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-            Encrypted personal job-search workspace. You review every step before applying.
-          </p>
         </div>
 
         <div className="card p-6 sm:p-8">
@@ -158,6 +179,11 @@ export function AuthPage() {
             </div>
           )}
 
+          {!error && authError && (
+            <div className="mb-4 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-800 dark:border-amber-900/50 dark:bg-amber-950/40 dark:text-amber-300">
+              {authError.message}
+            </div>
+          )}
           {error && (
             <div className="mb-4 rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-sm text-rose-700 dark:border-rose-900/50 dark:bg-rose-950/40 dark:text-rose-300">
               {error}

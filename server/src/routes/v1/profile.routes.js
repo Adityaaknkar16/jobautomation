@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { Profile } from '../../models/Profile.js';
 import { Resume } from '../../models/Resume.js';
 import { User } from '../../models/User.js';
+import { Job } from '../../models/Job.js';
 import { SavedAnswer } from '../../models/SavedAnswer.js';
 import { AnswerHistory } from '../../models/AnswerHistory.js';
 import { DealbreakerConfig } from '../../models/DealbreakerConfig.js';
@@ -185,10 +186,20 @@ router.put(
     }
 
     const encryptedUpdates = encryptProfileFields(req.body, req.userDek);
+    const allUpdates = { ...plainUpdates, ...encryptedUpdates };
+    const updateOp =
+      Object.keys(allUpdates).length > 0
+        ? { $set: allUpdates }
+        : {
+            $setOnInsert: {
+              userId: req.user.id,
+              emailEncrypted: encryptField(req.user.email, req.userDek),
+            },
+          };
 
     const profile = await Profile.findOneAndUpdate(
       { userId: req.user.id },
-      { $set: { ...plainUpdates, ...encryptedUpdates } },
+      updateOp,
       { new: true, upsert: true, runValidators: true }
     ).lean();
 
@@ -235,10 +246,15 @@ function mergeProfileExtraction(currentProfile, extracted, overwriteExisting = f
     }
   }
 
-  if (extracted.isFresher !== undefined && (overwriteExisting || currentProfile?.isFresher === undefined || currentProfile?.totalExperience === 0)) {
+  if (extracted.isFresher !== undefined && (overwriteExisting || currentProfile?.isFresher === undefined)) {
     merged.isFresher = Boolean(extracted.isFresher);
   }
-  if (extracted.totalExperience !== undefined && (overwriteExisting || currentProfile?.totalExperience === undefined)) {
+  if (
+    extracted.totalExperience !== undefined &&
+    (overwriteExisting ||
+      currentProfile?.totalExperience === undefined ||
+      (!extracted.isFresher && extracted.totalExperience > 0 && currentProfile?.totalExperience === 0))
+  ) {
     merged.totalExperience = extracted.totalExperience;
   }
   if (extracted.willingToRelocate) {
@@ -358,12 +374,16 @@ router.post(
       if (updates[key] !== undefined) plainUpdates[key] = updates[key];
     }
     const encryptedUpdates = encryptProfileFields(updates, req.userDek);
+    const allUpdates = { ...plainUpdates, ...encryptedUpdates };
 
-    const savedDoc = await Profile.findOneAndUpdate(
-      { userId: req.user.id },
-      { $set: { ...plainUpdates, ...encryptedUpdates } },
-      { new: true, upsert: true, runValidators: true }
-    ).lean();
+    const savedDoc =
+      Object.keys(allUpdates).length > 0
+        ? await Profile.findOneAndUpdate(
+            { userId: req.user.id },
+            { $set: allUpdates },
+            { new: true, upsert: true, runValidators: true }
+          ).lean()
+        : existingProfileDoc;
 
     if (plainUpdates.name) {
       await User.findByIdAndUpdate(req.user.id, { $set: { name: plainUpdates.name } });
@@ -419,9 +439,14 @@ router.put(
       }
     }
 
+    const updateOp =
+      Object.keys(updates).length > 0
+        ? { $set: updates }
+        : { $setOnInsert: { userId: req.user.id } };
+
     const config = await DealbreakerConfig.findOneAndUpdate(
       { userId: req.user.id },
-      { $set: updates },
+      updateOp,
       { new: true, upsert: true, runValidators: true }
     ).lean();
 
@@ -524,6 +549,10 @@ router.post(
   '/answer-history',
   validate({ body: answerHistoryBodySchema }),
   asyncHandler(async (req, res) => {
+    if (req.body.jobId) {
+      const ownedJob = await Job.exists({ _id: req.body.jobId, userId: req.user.id });
+      if (!ownedJob) throw ApiError.notFound('Referenced job not found.');
+    }
     const conceptKey = inferConceptKey(req.body.question);
     const encrypted = encryptAnswerHistoryFields(
       { question: req.body.question, answer: req.body.answer },

@@ -131,25 +131,6 @@ router.post(
     const oldDek = req.userDek;
     const newDek = generateDataKey();
 
-    user.emailEncrypted = rotateFieldCiphertext(user.emailEncrypted, oldDek, newDek);
-    if (user.twoFactorSecretEncrypted) {
-      user.twoFactorSecretEncrypted = rotateFieldCiphertext(
-        user.twoFactorSecretEncrypted,
-        oldDek,
-        newDek
-      );
-    }
-    if (user.twoFactorPendingSecretEncrypted) {
-      user.twoFactorPendingSecretEncrypted = rotateFieldCiphertext(
-        user.twoFactorPendingSecretEncrypted,
-        oldDek,
-        newDek
-      );
-    }
-    user.dataKeyCiphertext = encryptDataKey(newDek, env.masterKeys, env.activeMasterKeyVersion);
-    user.dataKeyVersion = env.activeMasterKeyVersion;
-    await user.save();
-
     const profile = await Profile.findOne({ userId: req.user.id });
     if (profile) {
       const encFields = [
@@ -376,6 +357,44 @@ router.post(
       }
       await ot.save();
     }
+
+    const passkeys = await Passkey.find({ userId: req.user.id });
+    for (const pk of passkeys) {
+      if (pk.publicKeyEncrypted) {
+        pk.publicKeyEncrypted = rotateFieldCiphertext(pk.publicKeyEncrypted, oldDek, newDek);
+        await pk.save();
+      }
+    }
+
+    const alertSettings = await AlertSettings.findOne({ userId: req.user.id });
+    if (alertSettings?.webPushSubscriptionEncrypted) {
+      alertSettings.webPushSubscriptionEncrypted = rotateFieldCiphertext(
+        alertSettings.webPushSubscriptionEncrypted,
+        oldDek,
+        newDek
+      );
+      await alertSettings.save();
+    }
+
+    // Persist the rotated User DEK last so failed collection rotations cannot leave the account unreadable
+    user.emailEncrypted = rotateFieldCiphertext(user.emailEncrypted, oldDek, newDek);
+    if (user.twoFactorSecretEncrypted) {
+      user.twoFactorSecretEncrypted = rotateFieldCiphertext(
+        user.twoFactorSecretEncrypted,
+        oldDek,
+        newDek
+      );
+    }
+    if (user.twoFactorPendingSecretEncrypted) {
+      user.twoFactorPendingSecretEncrypted = rotateFieldCiphertext(
+        user.twoFactorPendingSecretEncrypted,
+        oldDek,
+        newDek
+      );
+    }
+    user.dataKeyCiphertext = encryptDataKey(newDek, env.masterKeys, env.activeMasterKeyVersion);
+    user.dataKeyVersion = env.activeMasterKeyVersion;
+    await user.save();
 
     await recordAuditLog({
       userId: req.user.id,

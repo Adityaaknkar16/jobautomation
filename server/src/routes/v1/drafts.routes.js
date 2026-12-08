@@ -2,6 +2,7 @@ import express from 'express';
 import mongoose from 'mongoose';
 import { z } from 'zod';
 import { EmailDraft, DRAFT_KINDS } from '../../models/EmailDraft.js';
+import { Job } from '../../models/Job.js';
 import { requireAuth } from '../../middleware/auth.js';
 import { validate } from '../../middleware/validate.js';
 import { ApiError } from '../../utils/apiError.js';
@@ -61,6 +62,10 @@ router.post(
   '/',
   validate({ body: draftBodySchema }),
   asyncHandler(async (req, res) => {
+    if (req.body.jobId) {
+      const ownedJob = await Job.exists({ _id: req.body.jobId, userId: req.user.id });
+      if (!ownedJob) throw ApiError.notFound('Referenced job not found.');
+    }
     const encrypted = encryptDraftFields(req.body, req.userDek);
     const created = await EmailDraft.create({
       userId: req.user.id,
@@ -81,6 +86,11 @@ router.patch(
   asyncHandler(async (req, res) => {
     const draft = await EmailDraft.findOne({ _id: req.params.id, userId: req.user.id });
     if (!draft) throw ApiError.notFound('Draft not found.');
+
+    if (req.body.jobId) {
+      const ownedJob = await Job.exists({ _id: req.body.jobId, userId: req.user.id });
+      if (!ownedJob) throw ApiError.notFound('Referenced job not found.');
+    }
 
     const encrypted = encryptDraftFields(req.body, req.userDek);
     for (const k of ['kind', 'style', 'language', 'status']) {

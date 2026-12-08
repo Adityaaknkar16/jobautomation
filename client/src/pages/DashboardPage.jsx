@@ -195,9 +195,7 @@ export function DashboardPage() {
               <h2 className="text-base font-semibold text-slate-900 dark:text-white">
                 Applications per Week
               </h2>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                Last 8 weeks (grouped by Monday UTC week start)
-              </p>
+              <p className="text-xs text-slate-500 dark:text-slate-400">Last 8 weeks</p>
             </div>
           </div>
 
@@ -361,7 +359,7 @@ export function DashboardPage() {
                 Discovered Job Positions ({inboxJobs.length})
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Top matches crawled from public job feeds &amp; ATS boards ranked against your resume.
+                Top matches ranked against your resume.
               </p>
             </div>
           </div>

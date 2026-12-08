@@ -120,7 +120,7 @@ export function InterviewPrepPage() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['interview-prep'] });
       queryClient.invalidateQueries({ queryKey: ['ai', 'spending'] });
-      setMsg({ type: 'success', text: 'Encrypted Interview Prep Kit generated and saved.' });
+      setMsg({ type: 'success', text: 'Interview Prep Kit generated and saved.' });
     },
     onError: (err) => setMsg({ type: 'error', text: err.message || 'Prep generation failed.' }),
   });
@@ -179,7 +179,7 @@ export function InterviewPrepPage() {
         toImprove: '',
         notes: '',
       });
-      setMsg({ type: 'success', text: 'Encrypted debrief saved to your Interview Question Bank.' });
+      setMsg({ type: 'success', text: 'Debrief saved to your Interview Question Bank.' });
     },
     onError: (err) => setMsg({ type: 'error', text: err.message }),
   });
@@ -196,7 +196,7 @@ export function InterviewPrepPage() {
       queryClient.invalidateQueries({ queryKey: ['ai', 'spending'] });
       setMsg({
         type: 'success',
-        text: 'Thank-you follow-up draft created for your review (never auto-sent).',
+        text: 'Thank-you follow-up draft created.',
       });
     },
     onError: (err) => setMsg({ type: 'error', text: err.message }),
@@ -242,8 +242,8 @@ export function InterviewPrepPage() {
           <span>Interview Prep, Mock Simulator &amp; Debriefs</span>
         </h1>
         <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-          Generate truthful role-specific prep kits, practice interactive mock interviews with rubric
-          scoring, and turn real interview rounds into an encrypted personal question bank.
+          Generate role-specific prep kits, practice interactive mock interviews with rubric
+          scoring, and build your personal question bank.
         </p>
       </div>
 
@@ -911,7 +911,7 @@ export function InterviewPrepPage() {
               disabled={createDebriefMutation.isPending}
               className="btn-primary w-full"
             >
-              {createDebriefMutation.isPending ? 'Saving...' : 'Save Encrypted Debrief'}
+              {createDebriefMutation.isPending ? 'Saving...' : 'Save Debrief'}
             </button>
           </form>
 
@@ -1023,7 +1023,7 @@ export function InterviewPrepPage() {
                     <div className="space-y-1 rounded-lg border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950">
                       <div className="flex items-center justify-between">
                         <span className="font-semibold text-slate-700 dark:text-slate-200">
-                          Thank-You Note Draft (Review Before Sending)
+                          Thank-You Note Draft
                         </span>
                         <button
                           type="button"

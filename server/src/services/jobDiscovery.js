@@ -915,37 +915,42 @@ export async function runDiscoveryForUser({
           dek
         );
 
-        const upsertRes = await DiscoveredJob.updateOne(
-          { userId, canonicalUrlHash: item.canonicalUrlHash },
-          {
-            $setOnInsert: {
-              userId,
-              sourceId: source._id,
-              platform: item.platform,
-              company: item.company,
-              title: item.title,
-              canonicalUrlHash: item.canonicalUrlHash,
-              jdFingerprint: item.jdFingerprint,
-              workMode: item.workMode || 'unknown',
-              jobType: item.jobType || 'full_time',
-              region: item.region || 'other_countries',
-              salaryRangeText: item.salaryRangeText,
-              postedDate: item.postedDate,
-              matchScore: item.matchScore,
-              verdict: item.verdict,
-              verdictReasons: item.verdictReasons,
-              qualityFlags: item.qualityFlags,
-              repostCount: item.repostCount,
-              status: 'new',
-              discoveredAt: new Date(),
-              ...encrypted,
+        try {
+          const upsertRes = await DiscoveredJob.updateOne(
+            { userId, canonicalUrlHash: item.canonicalUrlHash },
+            {
+              $setOnInsert: {
+                userId,
+                sourceId: source._id,
+                platform: item.platform,
+                company: item.company,
+                title: item.title,
+                canonicalUrlHash: item.canonicalUrlHash,
+                jdFingerprint: item.jdFingerprint,
+                workMode: item.workMode || 'unknown',
+                jobType: item.jobType || 'full_time',
+                region: item.region || 'other_countries',
+                salaryRangeText: item.salaryRangeText,
+                postedDate: item.postedDate,
+                matchScore: item.matchScore,
+                verdict: item.verdict,
+                verdictReasons: item.verdictReasons,
+                qualityFlags: item.qualityFlags,
+                repostCount: item.repostCount,
+                status: 'new',
+                discoveredAt: new Date(),
+                ...encrypted,
+              },
             },
-          },
-          { upsert: true }
-        );
+            { upsert: true }
+          );
 
-        if (upsertRes.upsertedCount > 0) {
-          storedCount += 1;
+          if (upsertRes.upsertedCount > 0) {
+            storedCount += 1;
+          }
+        } catch (err) {
+          // Parallel source runs can race on (userId, canonicalUrlHash)
+          if (err?.code !== 11000) throw err;
         }
       }
 
@@ -1101,7 +1106,12 @@ export async function quickSearchPublicJobs({
   const masterText = masterResume?.rawText || '';
 
   const targets = platforms.map((platform) => ({ platform, companyIdentifier: '', keywords }));
-  if (includeGlobalStarterBoards || jobType === 'internship' || region === 'india') {
+  if (
+    includeGlobalStarterBoards ||
+    jobType === 'internship' ||
+    region === 'india' ||
+    region === 'other_countries'
+  ) {
     if (jobType === 'internship' || includeGlobalStarterBoards) {
       targets.push({ platform: 'themuse', companyIdentifier: 'internships', keywords });
     }

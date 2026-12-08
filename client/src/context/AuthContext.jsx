@@ -15,6 +15,7 @@ export function AuthProvider({ children }) {
   const {
     data: user,
     isLoading,
+    error: authError,
     refetch,
   } = useQuery({
     queryKey: ['auth', 'me'],
@@ -74,7 +75,12 @@ export function AuthProvider({ children }) {
   const registerMutation = useMutation({
     mutationFn: (payload) => api.post('/auth/register', payload),
     onSuccess: (data) => {
-      queryClient.setQueryData(['auth', 'me'], data.user);
+      if (data?.user) {
+        queryClient.setQueryData(['auth', 'me'], data.user);
+        queryClient.invalidateQueries({ queryKey: ['profile'] });
+        queryClient.invalidateQueries({ queryKey: ['jobs'] });
+        queryClient.invalidateQueries({ queryKey: ['resumes'] });
+      }
     },
   });
 
@@ -107,6 +113,7 @@ export function AuthProvider({ children }) {
       value={{
         user: user || null,
         isLoading,
+        authError: authError || null,
         refetchUser: refetch,
         login: loginMutation.mutateAsync,
         verify2faLogin: verify2faLoginMutation.mutateAsync,

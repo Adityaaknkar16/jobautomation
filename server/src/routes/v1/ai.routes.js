@@ -23,7 +23,7 @@ import {
   encryptDraftFields,
   encryptResumeFields,
 } from '../../services/fieldCrypto.js';
-import { DEFAULT_MODELS } from '../../services/aiProvider.js';
+import { DEFAULT_MODELS, normalizeGeminiModelName } from '../../services/aiProvider.js';
 import { suggestBestBaseVersion, tailorResumeWithAI } from '../../services/resumeTailor.js';
 import { generateOutreachDraftWithAI } from '../../services/emailGenerator.js';
 import { parseResumeSections } from '../../services/resumeParser.js';
@@ -103,7 +103,10 @@ router.get(
       keys: keys.map((k) => ({
         provider: k.provider,
         last4: k.last4,
-        defaultModel: k.defaultModel || DEFAULT_MODELS[k.provider],
+        defaultModel:
+          k.provider === 'gemini'
+            ? normalizeGeminiModelName(k.defaultModel || DEFAULT_MODELS.gemini)
+            : k.defaultModel || DEFAULT_MODELS[k.provider],
         isPreferred: Boolean(k.isPreferred),
         updatedAt: k.updatedAt,
       })),
@@ -131,13 +134,18 @@ router.put(
       );
     }
 
+    const resolvedDefaultModel =
+      provider === 'gemini'
+        ? normalizeGeminiModelName(defaultModel || DEFAULT_MODELS.gemini)
+        : defaultModel || DEFAULT_MODELS[provider];
+
     const saved = await ApiKeySecret.findOneAndUpdate(
       { userId: req.user.id, provider },
       {
         $set: {
           apiKeyEncrypted,
           last4,
-          defaultModel: defaultModel || DEFAULT_MODELS[provider],
+          defaultModel: resolvedDefaultModel,
           isPreferred,
           revokedAt: null,
         },
@@ -403,6 +411,13 @@ router.post(
 
     let savedDraft = null;
     if (req.body.saveDraft) {
+      if (!String(generated.body || '').trim()) {
+        throw new ApiError(
+          502,
+          'AI_EMPTY_RESPONSE',
+          'AI returned an empty draft body. Please try generating again.'
+        );
+      }
       const encrypted = encryptDraftFields(
         {
           recipientName: req.body.recipientName,

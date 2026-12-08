@@ -258,7 +258,7 @@ export function AlertsAndInboxPage() {
             <span>Smart Alerts &amp; Daily Digest</span>
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            At most one summary digest per day plus overdue follow-up reminders. No spam.
+            One summary digest per day plus overdue follow-up reminders.
           </p>
 
           <label className="flex items-center gap-2.5 text-sm font-medium text-slate-800 dark:text-slate-200">
@@ -393,8 +393,8 @@ export function AlertsAndInboxPage() {
               <span>Telegram Job Capture Bot</span>
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Send any job link or description to your JobPilot Telegram bot to save it privately
-              to your encrypted Job Tracker. Only your linked Telegram chat ID is authorized.
+              Send any job link or description to your linked Telegram bot to save it directly to
+              your Job Tracker.
             </p>
           </div>
 
@@ -483,9 +483,7 @@ export function AlertsAndInboxPage() {
           </div>
 
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            Forward application receipts or interview invites here instead of granting full Gmail
-            OAuth access. Tracking pixels &amp; scripts are stripped, and unapproved senders are
-            rejected.
+            Forward application receipts or interview invites from allow-listed senders.
           </p>
 
           <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950">
@@ -551,7 +549,7 @@ export function AlertsAndInboxPage() {
                 <span>Status Suggestions Queue</span>
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Status updates never apply silently — review and confirm each suggestion below.
+                Review and confirm suggested status updates below.
               </p>
             </div>
 

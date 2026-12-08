@@ -512,6 +512,10 @@ router.post(
   requireExtensionAuth('write:jobs'),
   validate({ body: saveAnswerHistorySchema }),
   asyncHandler(async (req, res) => {
+    if (req.body.jobId) {
+      const ownedJob = await Job.exists({ _id: req.body.jobId, userId: req.user.id });
+      if (!ownedJob) throw ApiError.notFound('Referenced job not found.');
+    }
     const conceptKey = inferConceptKey(req.body.question);
     const encrypted = encryptAnswerHistoryFields(
       { question: req.body.question, answer: req.body.answer },

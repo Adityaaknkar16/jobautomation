@@ -226,6 +226,8 @@ export function SecurityPage() {
   const resendVerifyMutation = useMutation({
     mutationFn: () => api.post('/auth/resend-verification'),
     onSuccess: () => setStatusMsg({ type: 'success', text: 'Verification email sent.' }),
+    onError: (err) =>
+      setStatusMsg({ type: 'error', text: err.message || 'Could not send verification email.' }),
   });
 
   const deleteAccountMutation = useMutation({
@@ -237,8 +239,12 @@ export function SecurityPage() {
     onError: (err) => setStatusMsg({ type: 'error', text: err.message }),
   });
 
-  const triggerExport = (format) => {
-    window.open(`${api.baseUrl}/account/export?format=${format}`, '_blank', 'noopener,noreferrer');
+  const triggerExport = async (format) => {
+    try {
+      await api.downloadGet(`/account/export?format=${format}`, `jobpilot-export.${format}`);
+    } catch (err) {
+      setStatusMsg({ type: 'error', text: err.message || `Failed to export ${format.toUpperCase()}.` });
+    }
   };
 
   const handlePanicClick = async () => {
@@ -350,9 +356,8 @@ export function SecurityPage() {
             </label>
           </div>
           <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-400">
-            <strong>Transparency notice:</strong> When AI features are used, relevant resume text and
-            prompts are sent to your chosen AI provider (OpenRouter or Google Gemini). Privacy Mode
-            redacts phone numbers, emails, street/PIN addresses, and dates of birth before sending.
+            Redacts phone numbers, emails, street/PIN addresses, and dates of birth before sending
+            resume prompts to external AI providers.
           </p>
         </div>
       </div>
@@ -463,7 +468,7 @@ export function SecurityPage() {
               <span>Two-Factor Authentication (TOTP)</span>
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Protect your encrypted profile, resumes, and API keys with an authenticator app.
+              Protect your account with an authenticator app.
             </p>
           </div>
           {!user?.twoFactorEnabled && !setup2faData && (
@@ -602,7 +607,7 @@ export function SecurityPage() {
             <span>Envelope Encryption</span>
           </h2>
           <p className="text-xs text-slate-600 dark:text-slate-400">
-            Personal AES-256-GCM DEK (master version <code>{user?.dataKeyVersion || 'k1'}</code>).
+            Key version <code>{user?.dataKeyVersion || 'k1'}</code>.
           </p>
           <button
             type="button"
@@ -650,8 +655,7 @@ export function SecurityPage() {
             <span>Chrome Extension API Tokens</span>
           </h2>
           <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-            Generate scoped Bearer tokens for the JobPilot Chrome Extension instead of sharing your
-            browser cookies or master password. Stored hashed in MongoDB and instantly revocable.
+            Generate scoped, revocable API tokens for the JobPilot Chrome Extension.
           </p>
         </div>
 
@@ -825,9 +829,6 @@ export function SecurityPage() {
             <h2 className="text-base font-semibold text-slate-900 dark:text-white">
               Active Sessions
             </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              Rotating refresh tokens detect replay automatically and revoke the session family.
-            </p>
           </div>
           <button
             type="button"

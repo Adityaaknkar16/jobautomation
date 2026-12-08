@@ -98,7 +98,7 @@ export function NetworkingPage() {
         linkedJobId: '',
         notes: '',
       });
-      setMsg({ type: 'success', text: 'Encrypted contact added to your Networking CRM.' });
+      setMsg({ type: 'success', text: 'Contact added to your Networking CRM.' });
     },
     onError: (err) => setMsg({ type: 'error', text: err.message }),
   });
@@ -154,8 +154,7 @@ export function NetworkingPage() {
           <span>Networking, Referrals &amp; Follow-Up Cadence</span>
         </h1>
         <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-          Track recruiters, hiring managers, and referral contacts (names, emails, phones, and
-          notes are AES-256-GCM encrypted) alongside automated follow-up reminders.
+          Track recruiters, hiring managers, and referral contacts alongside follow-up reminders.
         </p>
       </div>
 
@@ -289,14 +288,14 @@ export function NetworkingPage() {
           <div className="grid grid-cols-2 gap-3">
             <input
               type="email"
-              placeholder="Email (encrypted)"
+              placeholder="Email"
               value={form.email}
               onChange={(e) => setForm((p) => ({ ...p, email: e.target.value }))}
               className="input-field"
             />
             <input
               type="text"
-              placeholder="Phone (encrypted)"
+              placeholder="Phone"
               value={form.phone}
               onChange={(e) => setForm((p) => ({ ...p, phone: e.target.value }))}
               className="input-field"
@@ -335,7 +334,7 @@ export function NetworkingPage() {
 
           <textarea
             rows={2}
-            placeholder="Shared context, alumni link, referral notes (encrypted)..."
+            placeholder="Shared context, alumni link, referral notes..."
             value={form.notes}
             onChange={(e) => setForm((p) => ({ ...p, notes: e.target.value }))}
             className="input-field"

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Info, Key, Save, Sliders, Trash2 } from 'lucide-react';
+import { Key, Save, Sliders, Trash2 } from 'lucide-react';
 import { api } from '../lib/api.js';
 
 export function SettingsPage() {
@@ -90,18 +90,8 @@ export function SettingsPage() {
           AI Keys & Decision Rules
         </h1>
         <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-          Store your encrypted AI provider API keys and configure "Should I apply?" dealbreakers.
+          Manage AI provider API keys and configure application dealbreakers.
         </p>
-      </div>
-
-      <div className="flex items-start gap-2.5 rounded-xl border border-brand-200 bg-brand-50/70 p-4 text-xs text-brand-900 dark:border-brand-900/50 dark:bg-brand-950/30 dark:text-brand-200">
-        <Info className="mt-0.5 h-4 w-4 shrink-0" />
-        <span>
-          <strong>Data notice:</strong> When you trigger AI features (Tailor, Outreach), relevant
-          resume text and prompts are sent to your selected provider (OpenRouter or Google Gemini).
-          Stored keys are encrypted with your personal AES-256-GCM DEK and are never returned to the
-          browser after saving.
-        </span>
       </div>
 
       {msg.text && (
@@ -144,7 +134,7 @@ export function SettingsPage() {
                     ...keyForm,
                     provider,
                     defaultModel:
-                      provider === 'gemini' ? 'gemini-2.5-flash' : 'google/gemma-4-26b-a4b-it',
+                      provider === 'gemini' ? 'gemini-3.5-flash-lite' : 'google/gemma-4-26b-a4b-it',
                   });
                 }}
                 className="input-field"
@@ -169,7 +159,7 @@ export function SettingsPage() {
 
           <label className="block">
             <span className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300">
-              API Key (encrypted at rest; never sent back)
+              API Key
             </span>
             <input
               type="password"
@@ -193,7 +183,7 @@ export function SettingsPage() {
 
           <button type="submit" disabled={saveKeyMutation.isPending} className="btn-primary">
             <Save className="h-4 w-4" />
-            <span>{saveKeyMutation.isPending ? 'Encrypting...' : 'Save Encrypted Key'}</span>
+            <span>{saveKeyMutation.isPending ? 'Saving...' : 'Save API Key'}</span>
           </button>
         </form>
 

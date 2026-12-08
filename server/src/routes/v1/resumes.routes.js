@@ -113,11 +113,15 @@ router.post(
       throw ApiError.badRequest('Please select a PDF or DOCX file to upload.', undefined, 'NO_FILE');
     }
 
+    const rawTitle = Array.isArray(req.body?.title) ? req.body.title[0] : req.body?.title;
+    const title =
+      typeof rawTitle === 'string' && rawTitle.trim() ? rawTitle.trim() : 'Master Resume';
+
     const { resume } = await saveUploadedMasterResume({
       userId: req.user.id,
       userDek: req.userDek,
       file: req.file,
-      title: req.body?.title?.trim() || 'Master Resume',
+      title,
       req,
     });
 

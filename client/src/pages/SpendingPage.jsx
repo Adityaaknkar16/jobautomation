@@ -8,7 +8,7 @@ export function SpendingPage() {
   const [monthlyCapUsd, setMonthlyCapUsd] = useState(10);
   const [warningThresholdPercent, setWarningThresholdPercent] = useState(80);
   const [perFeatureLimits, setPerFeatureLimits] = useState({});
-  const [savedMsg, setSavedMsg] = useState('');
+  const [savedMsg, setSavedMsg] = useState({ type: '', text: '' });
 
   const { data, isLoading } = useQuery({
     queryKey: ['ai', 'spending'],
@@ -27,7 +27,10 @@ export function SpendingPage() {
     mutationFn: (payload) => api.put('/ai/spending', payload),
     onSuccess: (res) => {
       queryClient.setQueryData(['ai', 'spending'], res);
-      setSavedMsg('Spending cap and per-feature rate limits saved.');
+      setSavedMsg({ type: 'success', text: 'Spending cap and per-feature rate limits saved.' });
+    },
+    onError: (err) => {
+      setSavedMsg({ type: 'error', text: err.message || 'Could not save spending limits.' });
     },
   });
 
@@ -150,7 +153,7 @@ export function SpendingPage() {
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            setSavedMsg('');
+            setSavedMsg({ type: '', text: '' });
             updateMutation.mutate({
               monthlyCapUsd: Number(monthlyCapUsd),
               warningThresholdPercent: Number(warningThresholdPercent),
@@ -169,9 +172,15 @@ export function SpendingPage() {
             </button>
           </div>
 
-          {savedMsg && (
-            <p className="rounded-lg bg-emerald-50 px-3 py-2 text-xs text-emerald-700 dark:bg-emerald-950/30 dark:text-emerald-300">
-              {savedMsg}
+          {savedMsg.text && (
+            <p
+              className={`rounded-lg px-3 py-2 text-xs ${
+                savedMsg.type === 'error'
+                  ? 'bg-rose-50 text-rose-700 dark:bg-rose-950/30 dark:text-rose-300'
+                  : 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/30 dark:text-emerald-300'
+              }`}
+            >
+              {savedMsg.text}
             </p>
           )}
 

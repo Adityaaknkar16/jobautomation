@@ -64,14 +64,9 @@ export function Layout() {
             <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-brand-600 text-white shadow-sm">
               <Briefcase className="h-5 w-5" />
             </div>
-            <div>
-              <p className="text-base font-bold tracking-tight text-slate-900 dark:text-white">
-                JobPilot
-              </p>
-              <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                Human-in-the-loop
-              </p>
-            </div>
+            <p className="text-base font-bold tracking-tight text-slate-900 dark:text-white">
+              JobPilot
+            </p>
           </div>
           <button
             type="button"
@@ -105,7 +100,7 @@ export function Layout() {
             to="/security"
             className="block rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800 hover:bg-amber-100 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-200"
           >
-            Enable 2FA to strongly protect your encrypted vault.
+            Enable 2FA to protect your account.
           </NavLink>
         )}
 
@@ -150,10 +145,45 @@ export function Layout() {
     </div>
   );
 
+  const themeSwitcher = (
+    <div
+      className="inline-flex items-center rounded-lg border border-slate-200 bg-slate-100 p-0.5 dark:border-slate-700 dark:bg-slate-800"
+      role="group"
+      aria-label="Color theme"
+    >
+      <button
+        type="button"
+        onClick={() => theme !== 'light' && toggleTheme()}
+        className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium transition ${
+          theme === 'light'
+            ? 'bg-white text-slate-900 shadow-sm'
+            : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
+        }`}
+        aria-pressed={theme === 'light'}
+      >
+        <Sun className="h-3.5 w-3.5 text-amber-500" />
+        <span>Light</span>
+      </button>
+      <button
+        type="button"
+        onClick={() => theme !== 'dark' && toggleTheme()}
+        className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium transition ${
+          theme === 'dark'
+            ? 'bg-slate-900 text-white shadow-sm'
+            : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
+        }`}
+        aria-pressed={theme === 'dark'}
+      >
+        <Moon className="h-3.5 w-3.5 text-brand-500 dark:text-brand-400" />
+        <span>Dark</span>
+      </button>
+    </div>
+  );
+
   return (
-    <div className="flex min-h-screen bg-slate-50 dark:bg-slate-950">
+    <div className="flex min-h-screen bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
       <aside className="hidden w-64 shrink-0 border-r border-slate-200 bg-white lg:block dark:border-slate-800 dark:bg-slate-900">
-        <div className="sticky top-0 h-screen">{sidebarContent}</div>
+        <div className="sticky top-0 h-screen overflow-y-auto">{sidebarContent}</div>
       </aside>
 
       {mobileNavOpen && (
@@ -162,31 +192,28 @@ export function Layout() {
             className="fixed inset-0 bg-slate-950/50 backdrop-blur-sm"
             onClick={() => setMobileNavOpen(false)}
           />
-          <aside className="relative z-10 h-full w-64 border-r border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
+          <aside className="relative z-10 h-full w-64 overflow-y-auto border-r border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
             {sidebarContent}
           </aside>
         </div>
       )}
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-30 flex items-center justify-between border-b border-slate-200 bg-white/90 px-4 py-3 backdrop-blur lg:hidden dark:border-slate-800 dark:bg-slate-900/90">
-          <button
-            type="button"
-            onClick={() => setMobileNavOpen(true)}
-            className="rounded-lg p-2 text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
-            aria-label="Open navigation"
-          >
-            <Menu className="h-5 w-5" />
-          </button>
-          <span className="text-sm font-bold text-slate-900 dark:text-white">JobPilot</span>
-          <button
-            type="button"
-            onClick={toggleTheme}
-            className="rounded-lg p-2 text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
-            aria-label="Toggle theme"
-          >
-            {theme === 'dark' ? <Sun className="h-4 w-4 text-amber-400" /> : <Moon className="h-4 w-4" />}
-          </button>
+        <header className="sticky top-0 z-30 flex items-center justify-between border-b border-slate-200 bg-white/90 px-4 py-2.5 backdrop-blur sm:px-6 lg:px-8 dark:border-slate-800 dark:bg-slate-900/90">
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => setMobileNavOpen(true)}
+              className="rounded-lg p-2 text-slate-600 hover:bg-slate-100 lg:hidden dark:text-slate-300 dark:hover:bg-slate-800"
+              aria-label="Open navigation"
+            >
+              <Menu className="h-5 w-5" />
+            </button>
+            <span className="text-sm font-bold text-slate-900 lg:hidden dark:text-white">
+              JobPilot
+            </span>
+          </div>
+          {themeSwitcher}
         </header>
 
         <main className="mx-auto w-full max-w-7xl flex-1 p-4 sm:p-6 lg:p-8">

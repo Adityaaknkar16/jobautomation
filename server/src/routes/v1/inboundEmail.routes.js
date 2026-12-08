@@ -104,7 +104,9 @@ router.put(
       updates.enabled = req.body.enabled;
     }
 
-    await ForwardingInboxConfig.findOneAndUpdate({ userId: req.user.id }, { $set: updates });
+    if (Object.keys(updates).length > 0) {
+      await ForwardingInboxConfig.findOneAndUpdate({ userId: req.user.id }, { $set: updates });
+    }
     const config = await getOrCreateForwardingInbox({ userId: req.user.id, dek: req.userDek });
     return sendSuccess(res, { config });
   })

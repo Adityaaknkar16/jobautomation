@@ -75,15 +75,22 @@ router.get(
     const finishRedirect = (status, extra = '') =>
       res.redirect(`${env.clientOrigin}/growth?google=${encodeURIComponent(status)}${extra}`);
 
+    const oauthCookieClearOpts = {
+      httpOnly: true,
+      secure: env.isProd,
+      sameSite: env.isProd ? 'none' : 'lax',
+      path: '/api/v1',
+    };
+
     if (req.query.error) {
-      res.clearCookie(OAUTH_STATE_COOKIE, { path: '/api/v1' });
+      res.clearCookie(OAUTH_STATE_COOKIE, oauthCookieClearOpts);
       return finishRedirect('error', `&reason=${encodeURIComponent(String(req.query.error))}`);
     }
 
     const code = String(req.query.code || '');
     const stateParam = String(req.query.state || '');
     const cookieNonce = String(req.cookies?.[OAUTH_STATE_COOKIE] || '');
-    res.clearCookie(OAUTH_STATE_COOKIE, { path: '/api/v1' });
+    res.clearCookie(OAUTH_STATE_COOKIE, oauthCookieClearOpts);
 
     if (!code || !stateParam || !cookieNonce) {
       throw ApiError.forbidden('Missing or expired OAuth CSRF state cookie.', 'OAUTH_STATE_INVALID');

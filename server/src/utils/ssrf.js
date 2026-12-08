@@ -189,7 +189,13 @@ export async function safeFetch(
 
   const reader = response.body?.getReader();
   if (!reader) {
-    return { status: response.status, headers: response.headers, text: '', buffer: Buffer.alloc(0) };
+    return {
+      status: response.status,
+      ok: response.ok,
+      headers: response.headers,
+      text: '',
+      buffer: Buffer.alloc(0),
+    };
   }
 
   const chunks = [];

@@ -189,22 +189,24 @@ router.post(
       privacyMode: true,
     });
 
-    await Profile.create({
-      userId: user._id,
-      name,
-      emailEncrypted: encryptField(email, dek),
-    });
-
     try {
+      await Profile.create({
+        userId: user._id,
+        name,
+        emailEncrypted: encryptField(email, dek),
+      });
+
       await sendTransactionalEmail({
         to: email,
         subject: 'Verify your JobPilot email',
         text: `Verify your JobPilot account using this token: ${verifyToken}\nOr open: ${env.clientOrigin}/verify-email?token=${verifyToken}`,
         meta: { kind: 'email_verification', verifyToken },
       });
-    } catch (mailErr) {
-      if (env.requireEmailVerification) {
-        throw mailErr;
+    } catch (err) {
+      if (env.requireEmailVerification || err?.name === 'ValidationError' || err?.code === 11000) {
+        await Profile.deleteOne({ userId: user._id }).catch(() => {});
+        await User.deleteOne({ _id: user._id }).catch(() => {});
+        throw err;
       }
     }
 
@@ -250,6 +252,11 @@ router.post(
         'ACCOUNT_LOCKED',
         `Account temporarily locked due to repeated failed attempts. Try again in ${retrySeconds} seconds.`
       );
+    }
+
+    if (user.lockUntil && user.lockUntil <= new Date()) {
+      user.failedLoginAttempts = 0;
+      user.lockUntil = null;
     }
 
     const valid = await user.comparePassword(password);
@@ -332,6 +339,14 @@ router.post(
     }
     if (user.panicLocked) {
       throw new ApiError(423, 'PANIC_LOCKED', 'Account is locked. Complete password reset to unlock.');
+    }
+    if (user.lockUntil && user.lockUntil > new Date()) {
+      const retrySeconds = Math.ceil((user.lockUntil.getTime() - Date.now()) / 1000);
+      throw new ApiError(
+        423,
+        'ACCOUNT_LOCKED',
+        `Account temporarily locked due to repeated failed attempts. Try again in ${retrySeconds} seconds.`
+      );
     }
 
     const dek = decryptDataKey(user.dataKeyCiphertext);
@@ -706,6 +721,7 @@ router.post(
 router.post(
   '/logout',
   asyncHandler(async (req, res) => {
+    let revoked = false;
     const refreshJwt = req.cookies?.[env.refreshCookieName];
     if (refreshJwt) {
       try {
@@ -715,9 +731,32 @@ router.post(
             $set: { revokedAt: new Date(), revokedReason: 'user_logout' },
           });
           await recordAuditLog({ userId: payload.sub, action: 'LOGOUT', req });
+          revoked = true;
         }
       } catch {
-        // Ignore expired/invalid cookie during logout
+        // Ignore expired/invalid refresh cookie during logout
+      }
+    }
+
+    if (!revoked) {
+      const accessJwt =
+        req.cookies?.[env.accessCookieName] ||
+        (req.headers.authorization?.startsWith('Bearer ')
+          ? req.headers.authorization.slice(7).trim()
+          : '');
+      if (accessJwt) {
+        try {
+          const payload = jwt.verify(accessJwt, env.jwtAccessSecret, { ignoreExpiration: true });
+          if (payload?.sid) {
+            await Session.findOneAndUpdate(
+              { _id: payload.sid, revokedAt: null },
+              { $set: { revokedAt: new Date(), revokedReason: 'user_logout' } }
+            );
+            await recordAuditLog({ userId: payload.sub, action: 'LOGOUT', req });
+          }
+        } catch {
+          // Ignore invalid access token during logout
+        }
       }
     }
     clearSessionCookies(res);

@@ -10,9 +10,22 @@ import {
   recordAiUsage,
 } from './spendingMeter.js';
 
+const RETIRED_GEMINI_DEFAULTS = new Set(['gemini-2.5-flash', 'gemini-2.0-flash']);
+
+export function normalizeGeminiModelName(modelName = '') {
+  const clean = String(modelName || '')
+    .trim()
+    .replace(/^models\//i, '');
+  if (!clean) return 'gemini-3.5-flash-lite';
+  if (RETIRED_GEMINI_DEFAULTS.has(clean.toLowerCase())) {
+    return 'gemini-3.5-flash-lite';
+  }
+  return clean;
+}
+
 export const DEFAULT_MODELS = {
   openrouter: process.env.OPENROUTER_DEFAULT_MODEL || 'google/gemma-4-26b-a4b-it',
-  gemini: process.env.GEMINI_DEFAULT_MODEL || 'gemini-2.5-flash',
+  gemini: normalizeGeminiModelName(process.env.GEMINI_DEFAULT_MODEL || 'gemini-3.5-flash-lite'),
 };
 
 /**
@@ -29,10 +42,20 @@ export async function resolveUserAiCredentials({ userId, userDek, preferredProvi
   }
 
   if (chosen) {
+    const resolvedModel =
+      chosen.provider === 'gemini'
+        ? chosen.defaultModel
+          ? RETIRED_GEMINI_DEFAULTS.has(
+              String(chosen.defaultModel).trim().replace(/^models\//i, '').toLowerCase()
+            )
+            ? DEFAULT_MODELS.gemini
+            : String(chosen.defaultModel).trim().replace(/^models\//i, '')
+          : DEFAULT_MODELS.gemini
+        : chosen.defaultModel || DEFAULT_MODELS[chosen.provider];
     return {
       provider: chosen.provider,
       apiKey: decryptField(chosen.apiKeyEncrypted, userDek),
-      model: chosen.defaultModel || DEFAULT_MODELS[chosen.provider],
+      model: resolvedModel,
       source: 'user_vault',
     };
   }
@@ -95,7 +118,12 @@ export async function callAiCompletion({
   });
 
   const provider = creds.provider;
-  const model = requestedModel || creds.model || DEFAULT_MODELS[provider];
+  let model =
+    provider === 'gemini'
+      ? String(requestedModel || creds.model || DEFAULT_MODELS.gemini)
+          .trim()
+          .replace(/^models\//i, '')
+      : requestedModel || creds.model || DEFAULT_MODELS[provider];
 
   const finalSystem = privacyMode ? scrubPIIForAI(systemPrompt, profile) : systemPrompt;
   const finalUser = privacyMode ? scrubPIIForAI(userPrompt, profile) : userPrompt;
@@ -129,7 +157,7 @@ export async function callAiCompletion({
       body: JSON.stringify(body),
     });
 
-    let json = JSON.parse(res.text || '{}');
+    let json = safeJsonParseObject(res.text);
     if (
       !res.ok &&
       res.status === 400 &&
@@ -152,7 +180,7 @@ export async function callAiCompletion({
         },
         body: JSON.stringify(retryBody),
       });
-      json = JSON.parse(res.text || '{}');
+      json = safeJsonParseObject(res.text);
     }
 
     if (!res.ok) {
@@ -167,37 +195,52 @@ export async function callAiCompletion({
     inputTokens = json?.usage?.prompt_tokens ?? estimateTokenCount(`${finalSystem}\n${finalUser}`);
     outputTokens = json?.usage?.completion_tokens ?? estimateTokenCount(rawText);
   } else {
-    const safeModel = encodeURIComponent(model);
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${safeModel}:generateContent`;
-    const body = {
-      systemInstruction: {
-        parts: [{ text: finalSystem }],
-      },
-      contents: [
-        {
-          role: 'user',
-          parts: [{ text: finalUser }],
+    const callGeminiModel = async (targetModel) => {
+      const safeModel = encodeURIComponent(String(targetModel).replace(/^models\//i, ''));
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${safeModel}:generateContent`;
+      const body = {
+        systemInstruction: {
+          parts: [{ text: finalSystem }],
         },
-      ],
-      generationConfig: {
-        temperature,
-        ...(expectJson ? { responseMimeType: 'application/json' } : {}),
-      },
+        contents: [
+          {
+            role: 'user',
+            parts: [{ text: finalUser }],
+          },
+        ],
+        generationConfig: {
+          temperature,
+          ...(expectJson ? { responseMimeType: 'application/json' } : {}),
+        },
+      };
+
+      const res = await fetchImpl(url, {
+        method: 'POST',
+        allowedHosts: ['generativelanguage.googleapis.com'],
+        timeoutMs: 45000,
+        maxBytes: 2 * 1024 * 1024,
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': creds.apiKey,
+        },
+        body: JSON.stringify(body),
+      });
+      return { res, json: safeJsonParseObject(res.text) };
     };
 
-    const res = await fetchImpl(url, {
-      method: 'POST',
-      allowedHosts: ['generativelanguage.googleapis.com'],
-      timeoutMs: 45000,
-      maxBytes: 2 * 1024 * 1024,
-      headers: {
-        'Content-Type': 'application/json',
-        'x-goog-api-key': creds.apiKey,
-      },
-      body: JSON.stringify(body),
-    });
+    let { res, json } = await callGeminiModel(model);
+    if (
+      !res.ok &&
+      (res.status === 400 || res.status === 404) &&
+      model !== DEFAULT_MODELS.gemini &&
+      /no longer available|not found|not supported for generateContent/i.test(
+        json?.error?.message || ''
+      )
+    ) {
+      model = DEFAULT_MODELS.gemini;
+      ({ res, json } = await callGeminiModel(model));
+    }
 
-    const json = JSON.parse(res.text || '{}');
     if (!res.ok) {
       throw ApiError.badRequest(
         json?.error?.message || `Gemini request failed (${res.status}).`,
@@ -240,6 +283,14 @@ export async function callAiCompletion({
   };
 }
 
+function safeJsonParseObject(rawText = '') {
+  try {
+    return JSON.parse(rawText || '{}');
+  } catch {
+    return {};
+  }
+}
+
 export function parseJsonLenient(rawText = '') {
   const trimmed = String(rawText || '').trim();
   const unwrapped = trimmed
@@ -253,8 +304,16 @@ export function parseJsonLenient(rawText = '') {
     const start = unwrapped.indexOf('{');
     const end = unwrapped.lastIndexOf('}');
     if (start !== -1 && end > start) {
-      return JSON.parse(unwrapped.slice(start, end + 1));
+      try {
+        return JSON.parse(unwrapped.slice(start, end + 1));
+      } catch {
+        // Fall through to clean ApiError
+      }
     }
-    throw new Error('AI response did not contain valid JSON.');
+    throw new ApiError(
+      502,
+      'AI_INVALID_JSON',
+      'AI response did not contain valid JSON. Please retry or switch AI models.'
+    );
   }
 }

@@ -104,21 +104,25 @@ export async function sendDailyDigestForUser({ userId, userDek = null }) {
   const deliveries = [];
 
   if (digest.settings.channels?.email) {
-    await sendTransactionalEmail({
+    const mailRes = await sendTransactionalEmail({
       to: digest.user.email,
       subject: `JobPilot Daily Digest: ${digest.topMatches.length} matches, ${digest.overdueFollowUps.length} overdue follow-ups`,
       text,
       meta: { kind: 'daily_digest' },
     });
-    deliveries.push('email');
+    if (mailRes?.delivered !== false) {
+      deliveries.push('email');
+    }
   }
 
   if (digest.settings.channels?.telegram && digest.user.telegramChatId) {
-    await sendTelegramMessage({
+    const tgRes = await sendTelegramMessage({
       chatId: digest.user.telegramChatId,
       text: text.slice(0, 4000),
     });
-    deliveries.push('telegram');
+    if (tgRes?.sent) {
+      deliveries.push('telegram');
+    }
   }
 
   await AlertSettings.findOneAndUpdate(

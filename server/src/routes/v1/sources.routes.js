@@ -26,7 +26,15 @@ const sourceBodySchema = z.object({
   enabled: z.boolean().optional().default(true),
 });
 
-const sourcePatchSchema = sourceBodySchema.partial();
+const sourcePatchSchema = z.object({
+  name: z.string().trim().min(1, 'Source name is required').max(120).optional(),
+  platform: z.enum(SOURCE_PLATFORMS).optional(),
+  companyIdentifier: z.string().trim().max(120).optional(),
+  keywords: z.array(z.string().trim().min(1).max(80)).max(30).optional(),
+  locations: z.array(z.string().trim().min(1).max(80)).max(20).optional(),
+  schedule: z.enum(['manual', 'hourly', 'every_6h', 'daily']).optional(),
+  enabled: z.boolean().optional(),
+});
 
 const idParamSchema = z.object({
   id: z.string().refine((v) => mongoose.isValidObjectId(v), { message: 'Invalid source ID' }),
@@ -88,11 +96,20 @@ router.patch(
   '/:id',
   validate({ params: idParamSchema, body: sourcePatchSchema }),
   asyncHandler(async (req, res) => {
-    const updated = await Source.findOneAndUpdate(
-      { _id: req.params.id, userId: req.user.id },
-      { $set: req.body },
-      { new: true, runValidators: true }
-    ).lean();
+    const updates = { ...req.body };
+    if (updates.companyIdentifier !== undefined) {
+      updates.companyIdentifier = normalizeCompanySlug(updates.companyIdentifier || '');
+    }
+
+    const updated =
+      Object.keys(updates).length > 0
+        ? await Source.findOneAndUpdate(
+            { _id: req.params.id, userId: req.user.id },
+            { $set: updates },
+            { new: true, runValidators: true }
+          ).lean()
+        : await Source.findOne({ _id: req.params.id, userId: req.user.id }).lean();
+
     if (!updated) throw ApiError.notFound('Source not found.');
     return sendSuccess(res, { source: updated });
   })
