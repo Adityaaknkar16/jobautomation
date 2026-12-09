@@ -48,14 +48,14 @@ export function createApp() {
   const allowedOrigins = new Set([env.clientOrigin, ...env.extraAllowedOrigins]);
   const devLocalOriginRegex = /^https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?$/i;
   const devChromeExtensionRegex = /^chrome-extension:\/\/[a-p]{32}$/;
-  // Only previews of this project's own Vercel team, not any *.vercel.app deploy
+  // Scope Vercel previews to team slug when VERCEL_PREVIEW_SCOPE is set; otherwise allow *.vercel.app when ALLOW_VERCEL_PREVIEWS=true
   const vercelPreviewScope = String(env.vercelPreviewScope || '')
     .trim()
     .toLowerCase()
     .replace(/[^a-z0-9-]/g, '');
   const vercelPreviewRegex = vercelPreviewScope
     ? new RegExp(`^https:\\/\\/[a-z0-9-]+-${vercelPreviewScope}\\.vercel\\.app$`, 'i')
-    : null;
+    : /^https:\/\/[a-z0-9-]+\.vercel\.app$/i;
 
   app.use(
     cors({
@@ -63,7 +63,7 @@ export function createApp() {
         if (!origin) return callback(null, true);
         if (
           allowedOrigins.has(origin) ||
-          (env.allowVercelPreviews && vercelPreviewRegex.test(origin)) ||
+          (env.allowVercelPreviews && Boolean(vercelPreviewRegex?.test(origin))) ||
           (!env.isProd && (devLocalOriginRegex.test(origin) || devChromeExtensionRegex.test(origin)))
         ) {
           return callback(null, true);

@@ -116,4 +116,40 @@ Skills: Node.js, MongoDB, React`;
     const res = await fetch(`${baseUrl}/api/v1/auth/dev-outbox`);
     assert.equal(res.status, 404);
   });
+
+  it('handles Vercel CORS origins and preflight cleanly when ALLOW_VERCEL_PREVIEWS=true without VERCEL_PREVIEW_SCOPE', async () => {
+    const { env } = await import('../src/config/env.js');
+    const prevAllow = env.allowVercelPreviews;
+    const prevScope = env.vercelPreviewScope;
+    env.allowVercelPreviews = true;
+    env.vercelPreviewScope = '';
+
+    let corsServer;
+    try {
+      const corsApp = createApp();
+      const corsBaseUrl = await new Promise((resolve) => {
+        corsServer = http.createServer(corsApp);
+        corsServer.listen(0, '127.0.0.1', () => {
+          resolve(`http://127.0.0.1:${corsServer.address().port}`);
+        });
+      });
+
+      const previewOrigin = 'https://jobpilot-two-green.vercel.app';
+      const preflight = await fetch(`${corsBaseUrl}/api/v1/resumes/master`, {
+        method: 'OPTIONS',
+        headers: {
+          Origin: previewOrigin,
+          'Access-Control-Request-Method': 'GET',
+          'Access-Control-Request-Headers': 'Content-Type, X-CSRF-Token',
+        },
+      });
+      assert.equal(preflight.status, 204);
+      assert.equal(preflight.headers.get('access-control-allow-origin'), previewOrigin);
+      assert.equal(preflight.headers.get('access-control-allow-credentials'), 'true');
+    } finally {
+      corsServer?.close();
+      env.allowVercelPreviews = prevAllow;
+      env.vercelPreviewScope = prevScope;
+    }
+  });
 });
