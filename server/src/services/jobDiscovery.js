@@ -1,5 +1,8 @@
+import mongoose from 'mongoose';
 import { Source } from '../models/Source.js';
 import { DiscoveredJob } from '../models/DiscoveredJob.js';
+import { PublicJob } from '../models/PublicJob.js';
+import { UserJob } from '../models/UserJob.js';
 import { Profile } from '../models/Profile.js';
 import { Resume } from '../models/Resume.js';
 import { DealbreakerConfig } from '../models/DealbreakerConfig.js';
@@ -12,7 +15,12 @@ import {
   computeCanonicalUrlHash,
   computeJdFingerprint,
 } from './duplicateDetector.js';
-import { compareResumeToJd } from './resumeTailor.js';
+import {
+  compareResumeToJd,
+  containsTerm,
+  containsTermWithAliases,
+  extractJdKeywords,
+} from './resumeTailor.js';
 import { evaluateShouldIApply } from './applyVerdict.js';
 import { analyzeJobQualityFlags } from './jobQualityFlags.js';
 import {
@@ -22,6 +30,11 @@ import {
   encryptDiscoveredJobFields,
   inferDiscoveredJobTaxonomy,
 } from './fieldCrypto.js';
+import { BUNDLED_AGGREGATOR_SEEDS, BUNDLED_COMPANY_SEEDS } from './discovery/companyDiscovery.js';
+import { runSingleSourceDiscovery } from './discovery/engine.js';
+import { DEFAULT_HOST_RATE_LIMIT_MS } from './discovery/httpClient.js';
+import { scoreJobAgainstRoleProfile } from './discovery/matchingEngine.js';
+import { getOrGenerateRoleProfile } from './discovery/roleProfileService.js';
 
 export { inferDiscoveredJobTaxonomy };
 
@@ -30,6 +43,13 @@ export const ALLOWED_DISCOVERY_HOSTS = [
   'api.lever.co',
   'api.ashbyhq.com',
   'apply.workable.com',
+  'api.smartrecruiters.com',
+  '.recruitee.com',
+  '.teamtailor.com',
+  '.jobs.personio.com',
+  '.jobs.personio.de',
+  'api.adzuna.com',
+  'jooble.org',
   'remoteok.com',
   'www.remoteok.com',
   'remotive.com',
@@ -50,24 +70,8 @@ export const ALLOWED_DISCOVERY_HOSTS = [
 ];
 
 export const DEFAULT_STARTER_SOURCES = [
-  { name: 'Arbeitnow Public Job Board (Europe & Global)', platform: 'arbeitnow', companyIdentifier: '', schedule: 'daily' },
-  { name: 'Himalayas Remote Jobs (Worldwide)', platform: 'himalayas', companyIdentifier: '', schedule: 'daily' },
-  { name: 'Jobicy Remote Jobs Feed', platform: 'jobicy', companyIdentifier: '', schedule: 'daily' },
-  { name: 'The Muse Engineering Jobs', platform: 'themuse', companyIdentifier: '', schedule: 'daily' },
-  { name: 'The Muse Global Internships', platform: 'themuse', companyIdentifier: 'internships', schedule: 'daily' },
-  { name: 'The Muse India / Bengaluru Jobs', platform: 'themuse', companyIdentifier: 'india', schedule: 'daily' },
-  { name: 'Working Nomads Remote Feed', platform: 'workingnomads', companyIdentifier: '', schedule: 'daily' },
-  { name: 'Remotive Remote Tech Feed', platform: 'remotive', companyIdentifier: '', schedule: 'daily' },
-  { name: 'WeWorkRemotely RSS', platform: 'weworkremotely', companyIdentifier: '', schedule: 'daily' },
-  { name: 'HN Who Is Hiring', platform: 'hn_hiring', companyIdentifier: '', schedule: 'daily' },
-  { name: 'Postman (India WFO, Global & Internships)', platform: 'greenhouse', companyIdentifier: 'postman', schedule: 'daily' },
-  { name: 'BrowserStack (India WFO & Global)', platform: 'greenhouse', companyIdentifier: 'browserstack', schedule: 'daily' },
-  { name: 'Razorpay (India WFO & Internships)', platform: 'greenhouse', companyIdentifier: 'razorpay', schedule: 'daily' },
-  { name: 'Meesho (India WFO & Internships)', platform: 'lever', companyIdentifier: 'meesho', schedule: 'daily' },
-  { name: 'Atlassian (India WFO & All Countries)', platform: 'lever', companyIdentifier: 'atlassian', schedule: 'daily' },
-  { name: 'Stripe (All Countries, India & Internships)', platform: 'greenhouse', companyIdentifier: 'stripe', schedule: 'daily' },
-  { name: 'Cloudflare (All Countries & Internships)', platform: 'greenhouse', companyIdentifier: 'cloudflare', schedule: 'daily' },
-  { name: 'Databricks (All Countries & Internships)', platform: 'greenhouse', companyIdentifier: 'databricks', schedule: 'daily' },
+  ...BUNDLED_AGGREGATOR_SEEDS.map((s) => ({ ...s, schedule: 'daily' })),
+  ...BUNDLED_COMPANY_SEEDS.map((s) => ({ ...s, schedule: 'daily' })),
 ];
 
 export const MAX_JOBS_PER_SOURCE_RUN = 50;
@@ -733,23 +737,363 @@ export async function fetchJobsForSource(source, { fetchImpl = safeFetch, skipRo
   }
 }
 
+const ROLE_TITLE_STOPWORDS = new Set([
+  'the',
+  'and',
+  'for',
+  'with',
+  'from',
+  'into',
+  'senior',
+  'sr',
+  'junior',
+  'jr',
+  'lead',
+  'staff',
+  'principal',
+  'fresher',
+  'entry',
+  'level',
+  'intern',
+  'internship',
+  'associate',
+  'trainee',
+  'apprentice',
+  'developer',
+  'engineer',
+  'specialist',
+  'coordinator',
+  'manager',
+  'director',
+  'head',
+  'chief',
+  'officer',
+  'remote',
+  'hybrid',
+  'onsite',
+]);
+
+const GENERIC_QUERY_FILLER = new Set([
+  'job',
+  'jobs',
+  'role',
+  'roles',
+  'position',
+  'positions',
+  'opening',
+  'openings',
+  'work',
+  'career',
+]);
+
+const OFF_DOMAIN_ROLE_GROUPS = [
+  {
+    name: 'sales',
+    titlePattern:
+      /\b(account executive|sales development|business development|\bsdr\b|\bbdr\b|inside sales|enterprise sales|field sales|account manager|customer success|client partner|sales representative|revenue operations)\b/i,
+    candidateKeepPattern:
+      /\b(account executive|sales development|business development|\bsdr\b|\bbdr\b|quota|crm|salesforce|hubspot|cold calling|lead generation|customer success)\b/i,
+  },
+  {
+    name: 'hr',
+    titlePattern:
+      /\b(recruiter|talent acquisition|human resources|\bhr\b|people operations|people partner|sourcer|staffing)\b/i,
+    candidateKeepPattern:
+      /\b(recruiter|talent acquisition|human resources|\bhrbp\b|people operations|sourcing|applicant tracking)\b/i,
+  },
+  {
+    name: 'finance_legal',
+    titlePattern:
+      /\b(accountant|accounting|bookkeeper|payroll|tax\s+(?:manager|specialist|analyst)|auditor|financial controller|paralegal|legal counsel|attorney|general counsel|compliance officer)\b/i,
+    candidateKeepPattern:
+      /\b(cpa|chartered accountant|accounting|bookkeeping|payroll|gaap|ifrs|auditor|paralegal|attorney|legal counsel)\b/i,
+  },
+  {
+    name: 'marketing_content',
+    titlePattern:
+      /\b(copywriter|content writer|social media|brand marketing|growth marketing|performance marketing|seo\s+(?:specialist|manager)|public relations|\bpr\s+manager\b|community manager|event marketing)\b/i,
+    candidateKeepPattern:
+      /\b(copywriting|content marketing|social media marketing|brand marketing|seo|sem|google ads|meta ads|campaign management)\b/i,
+  },
+  {
+    name: 'healthcare_trades',
+    titlePattern:
+      /\b(registered nurse|\brn\b|pharmacist|physician|therapist|medical assistant|truck driver|delivery driver|warehouse|forklift|mechanic|electrician|plumber|housekeeping|barista|chef)\b/i,
+    candidateKeepPattern:
+      /\b(nursing|\brn\b|pharmacy|clinical|cdl|truck driver|warehouse|hvac|electrical|culinary)\b/i,
+  },
+];
+
+export function buildCandidateSearchSignals({
+  masterResumeText = '',
+  masterResumeStructured = null,
+  profile = {},
+} = {}) {
+  const resumeText = String(masterResumeText || '').trim();
+  const structuredSkills = Array.isArray(masterResumeStructured?.skills)
+    ? masterResumeStructured.skills
+    : [];
+  const profileSkills = Array.isArray(profile?.skills) ? profile.skills : [];
+
+  const skillMap = new Map();
+  const addSkill = (s) => {
+    const clean = String(s || '').trim();
+    if (!clean || clean.length > 42) return;
+    const key = clean.toLowerCase();
+    if (!skillMap.has(key)) skillMap.set(key, clean);
+  };
+
+  for (const s of profileSkills) addSkill(s);
+  for (const s of structuredSkills) addSkill(s);
+
+  // Extract technical/domain terms mentioned in the uploaded Master Resume text
+  if (resumeText) {
+    for (const kw of extractJdKeywords(resumeText, 40)) {
+      addSkill(kw);
+    }
+  }
+
+  const candidateSkills = Array.from(skillMap.values());
+
+  const roleText = [
+    profile?.currentTitle || '',
+    profile?.education || '',
+    masterResumeStructured?.sections?.header || '',
+    masterResumeStructured?.sections?.summary || '',
+    resumeText.split('\n').slice(0, 12).join(' '),
+  ]
+    .filter(Boolean)
+    .join(' ')
+    .toLowerCase();
+
+  const roleTermsSet = new Set();
+  const compoundRoles = [
+    'full stack',
+    'fullstack',
+    'front end',
+    'frontend',
+    'back end',
+    'backend',
+    'software',
+    'web',
+    'mobile',
+    'android',
+    'ios',
+    'data',
+    'machine learning',
+    'deep learning',
+    'artificial intelligence',
+    'devops',
+    'cloud',
+    'security',
+    'cybersecurity',
+    'product',
+    'design',
+    'ui/ux',
+    'quality assurance',
+    'automation',
+    'embedded',
+    'systems',
+    'blockchain',
+  ];
+  for (const phrase of compoundRoles) {
+    if (containsTerm(roleText, phrase)) {
+      roleTermsSet.add(phrase);
+    }
+  }
+
+  const titleTokens = String(profile?.currentTitle || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9.+#/-]+/g, ' ')
+    .split(/\s+/)
+    .map((w) => w.trim())
+    .filter((w) => w.length >= 2 && !ROLE_TITLE_STOPWORDS.has(w));
+  for (const tok of titleTokens) {
+    roleTermsSet.add(tok);
+  }
+
+  if (
+    candidateSkills.length > 0 &&
+    /\b(b\.?tech|b\.?e\.?|bca|mca|computer science|software)\b/i.test(roleText)
+  ) {
+    roleTermsSet.add('software');
+  }
+
+  const candidateRoleTerms = Array.from(roleTermsSet);
+  const candidateCorpus = [
+    resumeText,
+    candidateSkills.join(', '),
+    profile?.currentTitle || '',
+    profile?.education || '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const hasCandidateContext =
+    candidateSkills.length > 0 || candidateRoleTerms.length > 0 || resumeText.length >= 25;
+
+  return {
+    candidateSkills,
+    candidateRoleTerms,
+    candidateCorpus,
+    candidateCorpusLower: candidateCorpus.toLowerCase(),
+    hasCandidateContext,
+  };
+}
+
+export function scoreJobRelevanceForCandidate({ job = {}, candidateSignals } = {}) {
+  const title = String(job.title || '');
+  const description = String(job.description || '');
+  const jdCombined = `${title}\n${description}`;
+  const titleLower = title.toLowerCase();
+  const jdLower = jdCombined.toLowerCase();
+
+  if (!candidateSignals?.hasCandidateContext) {
+    return {
+      matchScore: 0,
+      matchedSkills: [],
+      titleMatches: [],
+      domainMismatch: false,
+      isRelevant: true,
+    };
+  }
+
+  const matchedSkills = [];
+  let titleSkillMatches = 0;
+  for (const skill of candidateSignals.candidateSkills) {
+    if (containsTermWithAliases(jdLower, skill)) {
+      matchedSkills.push(skill);
+      if (containsTermWithAliases(titleLower, skill)) {
+        titleSkillMatches += 1;
+      }
+    }
+  }
+
+  const titleRoleMatches = [];
+  for (const term of candidateSignals.candidateRoleTerms) {
+    if (containsTermWithAliases(titleLower, term)) {
+      titleRoleMatches.push(term);
+    }
+  }
+
+  let domainMismatch = false;
+  for (const grp of OFF_DOMAIN_ROLE_GROUPS) {
+    if (
+      grp.titlePattern.test(title) &&
+      !grp.candidateKeepPattern.test(candidateSignals.candidateCorpusLower) &&
+      matchedSkills.length < 2
+    ) {
+      domainMismatch = true;
+      break;
+    }
+  }
+
+  const cmp = compareResumeToJd({
+    resumeText: candidateSignals.candidateCorpus,
+    profileSkills: candidateSignals.candidateSkills,
+    jdText: jdCombined,
+  });
+
+  if (domainMismatch) {
+    return {
+      matchScore: Math.min(12, Math.round((cmp.matchScore || 0) * 0.25)),
+      matchedSkills,
+      titleMatches: titleRoleMatches,
+      domainMismatch: true,
+      isRelevant: false,
+    };
+  }
+
+  const totalOverlapSignals = matchedSkills.length + titleSkillMatches + titleRoleMatches.length;
+
+  let matchScore = 0;
+  if (totalOverlapSignals === 0 && cmp.matchedKeywords.length <= 1) {
+    matchScore = cmp.matchedKeywords.length === 1 ? 10 : 0;
+  } else {
+    const skillDenom = Math.min(6, Math.max(2, candidateSignals.candidateSkills.length || 3));
+    const skillPoints =
+      candidateSignals.candidateSkills.length > 0
+        ? Math.min(55, Math.round((matchedSkills.length / skillDenom) * 55))
+        : Math.round((cmp.matchScore || 0) * 0.5);
+    const titleBonus = Math.min(20, titleSkillMatches * 10 + titleRoleMatches.length * 8);
+    const jdPoints = Math.round((cmp.matchScore || 0) * 0.35);
+
+    if (matchedSkills.length === 0 && titleRoleMatches.length === 0) {
+      matchScore = Math.min(45, cmp.matchScore || 0);
+    } else {
+      matchScore = Math.min(100, Math.max(18, skillPoints + jdPoints + titleBonus));
+    }
+  }
+
+  return {
+    matchScore,
+    matchedSkills,
+    titleMatches: titleRoleMatches,
+    domainMismatch: false,
+    isRelevant:
+      matchScore >= 20 &&
+      (matchedSkills.length > 0 || titleRoleMatches.length > 0 || cmp.matchedKeywords.length >= 2),
+  };
+}
+
+function evaluateKeywordQuery(job, kwLower = []) {
+  if (!kwLower || kwLower.length === 0) {
+    return { matched: true, hits: 0, titleHits: 0 };
+  }
+  const titleLower = String(job.title || '').toLowerCase();
+  const searchBlob = `${titleLower} ${String(job.company || '').toLowerCase()} ${String(job.description || '').toLowerCase()}`;
+  let hits = 0;
+  let titleHits = 0;
+
+  for (const rawKw of kwLower) {
+    const kw = rawKw.trim();
+    if (!kw) continue;
+
+    if (containsTermWithAliases(searchBlob, kw)) {
+      hits += 1;
+      if (containsTermWithAliases(titleLower, kw)) titleHits += 1;
+      continue;
+    }
+
+    const parts = kw
+      .split(/\s+/)
+      .map((w) => w.trim())
+      .filter((w) => w.length >= 2 && !GENERIC_QUERY_FILLER.has(w));
+    if (parts.length > 1 && parts.every((part) => containsTermWithAliases(searchBlob, part))) {
+      hits += 1;
+      if (parts.some((part) => containsTermWithAliases(titleLower, part))) titleHits += 1;
+    }
+  }
+
+  return { matched: hits > 0, hits, titleHits };
+}
+
 /**
  * Filter raw discovered jobs by keywords & locations, dedupe by canonical URL,
- * score against Master Resume, evaluate verdict, and attach quality flags.
+ * score against Master Resume & Profile, evaluate verdict, and attach quality flags.
  */
 export function filterDedupeAndScoreJobs({
   rawJobs = [],
   keywords = [],
   locations = [],
   masterResumeText = '',
+  masterResumeStructured = null,
   profile = {},
   dealbreakers = {},
+  onlyRelevant = false,
+  minMatchScore = 0,
   now = new Date(),
 }) {
-  const kwLower = keywords.map((k) => k.trim().toLowerCase()).filter(Boolean);
-  const locLower = locations.map((l) => l.trim().toLowerCase()).filter(Boolean);
+  const kwLower = keywords.map((k) => String(k || '').trim().toLowerCase()).filter(Boolean);
+  const locLower = locations.map((l) => String(l || '').trim().toLowerCase()).filter(Boolean);
   const seenUrls = new Set();
   const fpCounts = new Map();
+
+  const candidateSignals = buildCandidateSearchSignals({
+    masterResumeText,
+    masterResumeStructured,
+    profile,
+  });
 
   for (const job of rawJobs) {
     const fp = computeJdFingerprint(job.description || '');
@@ -763,13 +1107,16 @@ export function filterDedupeAndScoreJobs({
     const urlHash = computeCanonicalUrlHash(canonicalUrl);
     if (!urlHash || seenUrls.has(urlHash)) continue;
 
-    const searchBlob = `${job.title} ${job.company} ${job.description}`.toLowerCase();
-    if (kwLower.length > 0 && !kwLower.some((kw) => searchBlob.includes(kw))) {
+    const kwEval = evaluateKeywordQuery(job, kwLower);
+    if (!kwEval.matched) {
       continue;
     }
 
-    const jobLoc = `${job.location} ${job.title}`.toLowerCase();
-    if (locLower.length > 0 && !locLower.some((loc) => jobLoc.includes(loc))) {
+    const jobLoc = `${job.location || ''} ${job.title || ''}`.toLowerCase();
+    if (
+      locLower.length > 0 &&
+      !locLower.some((loc) => containsTerm(jobLoc, loc) || jobLoc.includes(loc))
+    ) {
       continue;
     }
 
@@ -785,11 +1132,24 @@ export function filterDedupeAndScoreJobs({
       now,
     });
 
-    const match = compareResumeToJd({
-      resumeText: masterResumeText,
-      profileSkills: profile.skills || [],
-      jdText: `${job.title}\n${job.description}`,
-    });
+    const relevance = scoreJobRelevanceForCandidate({ job, candidateSignals });
+
+    if (onlyRelevant && candidateSignals.hasCandidateContext) {
+      if (kwLower.length === 0) {
+        if (!relevance.isRelevant || relevance.matchScore < Math.max(minMatchScore, 20)) {
+          continue;
+        }
+      } else if (
+        relevance.domainMismatch &&
+        !OFF_DOMAIN_ROLE_GROUPS.some((g) => kwLower.some((k) => g.titlePattern.test(k)))
+      ) {
+        continue;
+      } else if (minMatchScore > 0 && relevance.matchScore < minMatchScore) {
+        continue;
+      }
+    } else if (minMatchScore > 0 && relevance.matchScore < minMatchScore) {
+      continue;
+    }
 
     const verdictRes = evaluateShouldIApply({
       job: {
@@ -799,10 +1159,10 @@ export function filterDedupeAndScoreJobs({
         salaryRangeText: job.salaryRangeText,
         jdText: job.description,
         postedDate: job.postedDate,
-        matchScore: match.matchScore,
+        matchScore: relevance.matchScore,
       },
       profile,
-      masterResumeText,
+      masterResumeText: candidateSignals.candidateCorpus || masterResumeText,
       dealbreakers,
       qualityFlags,
       now,
@@ -826,7 +1186,10 @@ export function filterDedupeAndScoreJobs({
       canonicalUrlHash: urlHash,
       jdFingerprint,
       repostCount,
-      matchScore: match.matchScore,
+      matchScore: relevance.matchScore,
+      matchedSkills: relevance.matchedSkills.slice(0, 8),
+      keywordHits: kwEval.hits,
+      titleKeywordHits: kwEval.titleHits,
       verdict: verdictRes.verdict,
       verdictReasons: verdictRes.topReasons,
       qualityFlags,
@@ -834,6 +1197,12 @@ export function filterDedupeAndScoreJobs({
   }
 
   processed.sort((a, b) => {
+    if (kwLower.length > 0) {
+      const titleHitDiff = (b.titleKeywordHits || 0) - (a.titleKeywordHits || 0);
+      if (titleHitDiff !== 0) return titleHitDiff;
+      const kwDiff = (b.keywordHits || 0) - (a.keywordHits || 0);
+      if (kwDiff !== 0) return kwDiff;
+    }
     const scoreDiff = b.matchScore - a.matchScore;
     if (scoreDiff !== 0) return scoreDiff;
     const aTime = a.postedDate ? new Date(a.postedDate).getTime() : 0;
@@ -861,7 +1230,7 @@ export async function runDiscoveryForUser({
     await syncMissingStarterSources(userId);
   }
 
-  let [sourceDocs, profileDoc, masterDoc, dealbreakers] = await Promise.all([
+  let [sourceDocs, profileDoc, masterDoc, dealbreakers, roleProfile] = await Promise.all([
     Source.find({
       userId,
       enabled: true,
@@ -870,6 +1239,7 @@ export async function runDiscoveryForUser({
     Profile.findOne({ userId }).lean(),
     Resume.findOne({ userId, isMaster: true }).lean(),
     DealbreakerConfig.findOne({ userId }).lean(),
+    getOrGenerateRoleProfile({ userId, userDek: dek, useAiSynonyms: false }),
   ]);
 
   // Auto-provision default open public feeds on first "Run Discovery Now" click if user has zero sources
@@ -884,114 +1254,27 @@ export async function runDiscoveryForUser({
   const profile = decryptProfileDoc(profileDoc, dek) || {};
   const masterResume = decryptResumeDoc(masterDoc, dek);
   const masterText = masterResume?.rawText || '';
-
   const results = [];
+  const rateLimitMs = delayMs === 0 ? 0 : DEFAULT_HOST_RATE_LIMIT_MS;
 
-  const processSource = async (source, idx) => {
-    if (idx > 0 && delayMs > 0) {
-      await sleep(Math.min(delayMs, 150) * (idx % 4));
-    }
-
-    try {
-      const rawJobs = await fetchJobsForSource(source, { fetchImpl });
-      const filtered = filterDedupeAndScoreJobs({
-        rawJobs,
-        keywords: source.keywords || [],
-        locations: source.locations || [],
-        masterResumeText: masterText,
-        profile,
-        dealbreakers: dealbreakers || {},
-      });
-
-      const toStore = filtered.slice(0, MAX_JOBS_PER_SOURCE_RUN);
-      let storedCount = 0;
-      for (const item of toStore) {
-        const encrypted = encryptDiscoveredJobFields(
-          {
-            link: item.link,
-            location: item.location,
-            description: item.description,
-          },
-          dek
-        );
-
-        try {
-          const upsertRes = await DiscoveredJob.updateOne(
-            { userId, canonicalUrlHash: item.canonicalUrlHash },
-            {
-              $setOnInsert: {
-                userId,
-                sourceId: source._id,
-                platform: item.platform,
-                company: item.company,
-                title: item.title,
-                canonicalUrlHash: item.canonicalUrlHash,
-                jdFingerprint: item.jdFingerprint,
-                workMode: item.workMode || 'unknown',
-                jobType: item.jobType || 'full_time',
-                region: item.region || 'other_countries',
-                salaryRangeText: item.salaryRangeText,
-                postedDate: item.postedDate,
-                matchScore: item.matchScore,
-                verdict: item.verdict,
-                verdictReasons: item.verdictReasons,
-                qualityFlags: item.qualityFlags,
-                repostCount: item.repostCount,
-                status: 'new',
-                discoveredAt: new Date(),
-                ...encrypted,
-              },
-            },
-            { upsert: true }
-          );
-
-          if (upsertRes.upsertedCount > 0) {
-            storedCount += 1;
-          }
-        } catch (err) {
-          // Parallel source runs can race on (userId, canonicalUrlHash)
-          if (err?.code !== 11000) throw err;
-        }
-      }
-
-      source.lastRunAt = new Date();
-      source.lastRunStatus = 'success';
-      source.lastRunMessage = `Fetched ${rawJobs.length}, matched ${filtered.length}, added ${storedCount} new`;
-      source.lastFetchedCount = rawJobs.length;
-      source.lastStoredCount = storedCount;
-      await source.save();
-
-      return {
-        sourceId: String(source._id),
-        name: source.name,
-        platform: source.platform,
-        status: 'success',
-        fetched: rawJobs.length,
-        matched: filtered.length,
-        storedNew: storedCount,
-      };
-    } catch (err) {
-      source.lastRunAt = new Date();
-      source.lastRunStatus = 'error';
-      source.lastRunMessage = err.message || 'Discovery failed';
-      await source.save();
-
-      return {
-        sourceId: String(source._id),
-        name: source.name,
-        platform: source.platform,
-        status: 'error',
-        error: err.message,
-      };
-    }
-  };
-
-  // Run sources in bounded batches of 4 so crawling 15+ India WFO, internship, and global sources finishes quickly
   const BATCH_SIZE = 4;
   for (let start = 0; start < sourceDocs.length; start += BATCH_SIZE) {
     const batch = sourceDocs.slice(start, start + BATCH_SIZE);
     const batchResults = await Promise.all(
-      batch.map((src, offset) => processSource(src, start + offset))
+      batch.map((source) =>
+        runSingleSourceDiscovery({
+          userId,
+          userDek: dek,
+          source,
+          roleProfile,
+          profile,
+          masterText,
+          dealbreakers: dealbreakers || {},
+          fetchImpl,
+          rateLimitMs,
+          sleepImpl: delayMs === 0 ? async () => {} : undefined,
+        })
+      )
     );
     results.push(...batchResults);
   }
@@ -1000,33 +1283,115 @@ export async function runDiscoveryForUser({
 }
 
 /**
- * Recalculate matchScore, verdict, verdictReasons, and taxonomy on all 'new' inbox jobs
- * for a user (for example right after uploading a Master Resume or updating skills/fresher mode).
+ * Recalculate matchScore, explainable scoreBreakdown, whyMatched, whatsMissing, verdict, and taxonomy
+ * on all 'new' inbox jobs for a user.
  */
 export async function rescoreInboxForUser({ userId, userDek }) {
-  const [profileDoc, masterDoc, dealbreakers, inboxDocs] = await Promise.all([
+  const canQueryUserJobs =
+    mongoose.connection?.readyState === 1 || UserJob.find !== mongoose.Model.find;
+
+  const [profileDoc, masterDoc, dealbreakers, inboxDocs, roleProfile, userJobDocs] = await Promise.all([
     Profile.findOne({ userId }).lean(),
     Resume.findOne({ userId, isMaster: true }).lean(),
     DealbreakerConfig.findOne({ userId }).lean(),
     DiscoveredJob.find({ userId, status: 'new' }).lean(),
+    getOrGenerateRoleProfile({ userId, userDek, useAiSynonyms: false }),
+    canQueryUserJobs ? UserJob.find({ userId, status: 'new', jobId: { $ne: null } }).lean() : [],
   ]);
-
-  if (!inboxDocs || inboxDocs.length === 0) {
-    return { updatedCount: 0, totalChecked: 0 };
-  }
 
   const profile = decryptProfileDoc(profileDoc, userDek) || {};
   const masterResume = decryptResumeDoc(masterDoc, userDek);
   const masterText = masterResume?.rawText || '';
 
+  let updatedUserJobCount = 0;
+  if (Array.isArray(userJobDocs) && userJobDocs.length > 0) {
+    const pubIds = userJobDocs.map((u) => u.jobId);
+    const pubDocs = await PublicJob.find({ _id: { $in: pubIds } }).lean();
+    const pubMap = new Map(pubDocs.map((p) => [String(p._id), p]));
+    const ujOps = [];
+
+    for (const uj of userJobDocs) {
+      const pub = pubMap.get(String(uj.jobId));
+      if (!pub) continue;
+      const locText = (pub.locations || [])
+        .map((l) => [l.city, l.state, l.country].filter(Boolean).join(', '))
+        .filter(Boolean)
+        .join(', ');
+      const scored = scoreJobAgainstRoleProfile({
+        job: {
+          title: pub.title,
+          normalizedTitle: pub.normalizedTitle,
+          company: pub.company,
+          location: locText,
+          locations: pub.locations,
+          remoteType: pub.remoteType,
+          salaryMin: pub.salary?.min ?? null,
+          salaryMax: pub.salary?.max ?? null,
+          currency: pub.salary?.currency ?? null,
+          salaryPeriod: pub.salary?.period ?? null,
+          skills: pub.skills || [],
+          descriptionText: pub.descriptionText || '',
+          postedAt: pub.postedAt,
+        },
+        roleProfile,
+        masterResumeText: masterText,
+      });
+      const verdictRes = evaluateShouldIApply({
+        job: {
+          company: pub.company,
+          title: pub.title,
+          location: locText,
+          salaryRangeText: pub.salary?.rawText || '',
+          jdText: pub.descriptionText || '',
+          postedDate: pub.postedAt,
+          matchScore: scored.matchScore,
+        },
+        profile,
+        masterResumeText: masterText,
+        dealbreakers: dealbreakers || {},
+        qualityFlags: scored.qualityFlags || [],
+      });
+      const vLower = String(verdictRes.verdict || 'maybe').toLowerCase();
+      ujOps.push({
+        updateOne: {
+          filter: { _id: uj._id, userId },
+          update: {
+            $set: {
+              matchScore: scored.matchScore,
+              verdict: ['yes', 'maybe', 'no'].includes(vLower) ? vLower : 'maybe',
+              scoreBreakdown: scored.scoreBreakdown,
+              whyMatched: scored.whyMatched,
+              whatsMissing: scored.whatsMissing,
+            },
+          },
+        },
+      });
+    }
+    if (ujOps.length > 0) {
+      await UserJob.bulkWrite(ujOps, { ordered: false });
+      updatedUserJobCount = ujOps.length;
+    }
+  }
+
+  if (!inboxDocs || inboxDocs.length === 0) {
+    return { updatedCount: updatedUserJobCount, totalChecked: updatedUserJobCount };
+  }
+
   const ops = [];
   for (const doc of inboxDocs) {
     const dec = decryptDiscoveredJobDoc(doc, userDek);
-    const match = compareResumeToJd({
-      resumeText: masterText,
-      profileSkills: profile.skills || [],
-      jdText: `${doc.title}\n${dec.description}`,
+    const scored = scoreJobAgainstRoleProfile({
+      job: {
+        ...dec,
+        title: doc.title,
+        descriptionText: dec.description,
+        locations: dec.locations,
+        postedAt: doc.postedDate,
+      },
+      roleProfile,
+      masterResumeText: masterText,
     });
+
     const verdictRes = evaluateShouldIApply({
       job: {
         company: doc.company,
@@ -1035,12 +1400,12 @@ export async function rescoreInboxForUser({ userId, userDek }) {
         salaryRangeText: doc.salaryRangeText,
         jdText: dec.description,
         postedDate: doc.postedDate,
-        matchScore: match.matchScore,
+        matchScore: scored.matchScore,
       },
       profile,
       masterResumeText: masterText,
       dealbreakers: dealbreakers || {},
-      qualityFlags: doc.qualityFlags || [],
+      qualityFlags: scored.qualityFlags || [],
     });
 
     ops.push({
@@ -1048,7 +1413,12 @@ export async function rescoreInboxForUser({ userId, userDek }) {
         filter: { _id: doc._id, userId },
         update: {
           $set: {
-            matchScore: match.matchScore,
+            matchScore: scored.matchScore,
+            scoringVersion: 2,
+            scoreBreakdown: scored.scoreBreakdown,
+            whyMatched: scored.whyMatched,
+            whatsMissing: scored.whatsMissing,
+            qualityFlags: scored.qualityFlags,
             verdict: verdictRes.verdict,
             verdictReasons: verdictRes.topReasons,
             workMode: dec.workMode,
@@ -1064,7 +1434,10 @@ export async function rescoreInboxForUser({ userId, userDek }) {
     await DiscoveredJob.bulkWrite(ops, { ordered: false });
   }
 
-  return { updatedCount: ops.length, totalChecked: inboxDocs.length };
+  return {
+    updatedCount: ops.length + updatedUserJobCount,
+    totalChecked: inboxDocs.length + (userJobDocs?.length || 0),
+  };
 }
 
 /**
@@ -1093,6 +1466,8 @@ export async function quickSearchPublicJobs({
   jobType = 'all',
   region = 'all',
   includeGlobalStarterBoards = false,
+  matchProfile = true,
+  minMatchScore = 0,
   fetchImpl = safeFetch,
 }) {
   const [profileDoc, masterDoc, dealbreakers] = await Promise.all([
@@ -1104,6 +1479,12 @@ export async function quickSearchPublicJobs({
   const profile = decryptProfileDoc(profileDoc, userDek) || {};
   const masterResume = decryptResumeDoc(masterDoc, userDek);
   const masterText = masterResume?.rawText || '';
+  const masterStructured = masterResume?.structured || null;
+  const candidateSignals = buildCandidateSearchSignals({
+    masterResumeText: masterText,
+    masterResumeStructured: masterStructured,
+    profile,
+  });
 
   const targets = platforms.map((platform) => ({ platform, companyIdentifier: '', keywords }));
   if (
@@ -1168,13 +1549,23 @@ export async function quickSearchPublicJobs({
     })
   );
 
+  const effectiveMinScore =
+    minMatchScore > 0
+      ? minMatchScore
+      : matchProfile && keywords.length === 0 && candidateSignals.hasCandidateContext
+        ? 20
+        : 0;
+
   let jobs = filterDedupeAndScoreJobs({
     rawJobs: allRaw,
     keywords,
     locations,
     masterResumeText: masterText,
+    masterResumeStructured: masterStructured,
     profile,
     dealbreakers: dealbreakers || {},
+    onlyRelevant: Boolean(matchProfile && candidateSignals.hasCandidateContext),
+    minMatchScore: effectiveMinScore,
   });
 
   if (workMode && workMode !== 'all') {
@@ -1194,9 +1585,30 @@ export async function quickSearchPublicJobs({
     groupedByPlatform.get(key).push(job);
   }
 
+  const diversified = [];
+  for (const bucket of groupedByPlatform.values()) {
+    diversified.push(...bucket.slice(0, 15));
+  }
+
+  diversified.sort((a, b) => {
+    if (keywords.length > 0) {
+      const titleHitDiff = (b.titleKeywordHits || 0) - (a.titleKeywordHits || 0);
+      if (titleHitDiff !== 0) return titleHitDiff;
+      const kwDiff = (b.keywordHits || 0) - (a.keywordHits || 0);
+      if (kwDiff !== 0) return kwDiff;
+    }
+    const scoreDiff = (b.matchScore || 0) - (a.matchScore || 0);
+    if (scoreDiff !== 0) return scoreDiff;
+    const aTime = a.postedDate ? new Date(a.postedDate).getTime() : 0;
+    const bTime = b.postedDate ? new Date(b.postedDate).getTime() : 0;
+    return bTime - aTime;
+  });
+
   return {
-    jobs: balanceJobsAcrossPlatforms(Array.from(groupedByPlatform.values()), 60),
+    jobs: diversified.slice(0, 60),
     sourceStatuses,
+    hasProfileOrResume: candidateSignals.hasCandidateContext,
+    profileApplied: Boolean(matchProfile && candidateSignals.hasCandidateContext),
   };
 }
 

@@ -6,12 +6,18 @@ import { AlertSettings } from '../../models/AlertSettings.js';
 import { ApiError } from '../../utils/apiError.js';
 import { asyncHandler, sendSuccess } from '../../utils/apiResponse.js';
 import { runDiscoveryForUser } from '../../services/jobDiscovery.js';
+import { runScheduledDiscoveryBatch } from '../../services/discovery/engine.js';
 import { sendDailyDigestForUser } from '../../services/digestService.js';
+import { pruneStorageData } from '../../services/storage/retentionService.js';
+import { runDataIntegrityAudit } from '../../services/storage/integrityService.js';
 
 const router = express.Router();
 
 function requireCronSecret(req, _res, next) {
-  const provided = req.get('x-cron-secret') || '';
+  const bearer = req.get('authorization')?.startsWith('Bearer ')
+    ? req.get('authorization').slice(7).trim()
+    : '';
+  const provided = req.get('x-cron-secret') || bearer || '';
   const expected = env.cronSecret;
   if (!provided || !expected) {
     return next(ApiError.unauthorized('Missing cron secret.', 'CRON_UNAUTHORIZED'));
@@ -25,6 +31,19 @@ function requireCronSecret(req, _res, next) {
 }
 
 router.use(requireCronSecret);
+
+/**
+ * Idempotent Mongo-locked resumable batch discovery endpoint for Render Cron Jobs / GitHub Actions.
+ */
+router.post(
+  '/discovery/run',
+  asyncHandler(async (req, res) => {
+    const timeBudgetMs = Math.max(5000, Math.min(120000, Number(req.body?.timeBudgetMs) || 25000));
+    const batchSize = Math.max(1, Math.min(10, Number(req.body?.batchSize) || 4));
+    const result = await runScheduledDiscoveryBatch({ timeBudgetMs, batchSize });
+    return sendSuccess(res, result);
+  })
+);
 
 /**
  * Triggered externally by Render Cron Job / GitHub Actions (not node-cron inside web process).
@@ -90,6 +109,22 @@ router.post(
     }
 
     return sendSuccess(res, { sentCount });
+  })
+);
+
+router.post(
+  '/cron/prune',
+  asyncHandler(async (_req, res) => {
+    const result = await pruneStorageData();
+    return sendSuccess(res, result);
+  })
+);
+
+router.post(
+  '/cron/integrity',
+  asyncHandler(async (_req, res) => {
+    const report = await runDataIntegrityAudit();
+    return sendSuccess(res, report);
   })
 );
 

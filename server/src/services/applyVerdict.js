@@ -97,8 +97,11 @@ export function evaluateShouldIApply({
   const totalWeight = Math.max(1, Object.values(weights).reduce((s, n) => s + n, 0));
 
   // 2. Skills match
+  const effectiveResume = [masterResumeText || '', ...(profile.skills || [])]
+    .filter(Boolean)
+    .join('\n');
   const cmp = compareResumeToJd({
-    resumeText: masterResumeText || '',
+    resumeText: effectiveResume,
     profileSkills: profile.skills || [],
     jdText: job.jdText || '',
   });

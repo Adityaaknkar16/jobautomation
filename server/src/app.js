@@ -48,7 +48,14 @@ export function createApp() {
   const allowedOrigins = new Set([env.clientOrigin, ...env.extraAllowedOrigins]);
   const devLocalOriginRegex = /^https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?$/i;
   const devChromeExtensionRegex = /^chrome-extension:\/\/[a-p]{32}$/;
-  const vercelPreviewRegex = /^https:\/\/[a-z0-9-]+\.vercel\.app$/i;
+  // Only previews of this project's own Vercel team, not any *.vercel.app deploy
+  const vercelPreviewScope = String(env.vercelPreviewScope || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9-]/g, '');
+  const vercelPreviewRegex = vercelPreviewScope
+    ? new RegExp(`^https:\\/\\/[a-z0-9-]+-${vercelPreviewScope}\\.vercel\\.app$`, 'i')
+    : null;
 
   app.use(
     cors({

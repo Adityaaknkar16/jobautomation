@@ -1,0 +1,32 @@
+{
+  "limit": 100,
+  "offset": 0,
+  "totalFound": 1,
+  "content": [
+    {
+      "id": "74399000123",
+      "uuid": "sr-uuid-001",
+      "name": "Java Software Engineer II",
+      "company": {
+        "identifier": "boschglobal",
+        "name": "Bosch Global Software"
+      },
+      "location": {
+        "city": "Pune",
+        "region": "Maharashtra",
+        "country": "in",
+        "remote": false
+      },
+      "typeOfEmployment": {
+        "label": "Full-time"
+      },
+      "experienceLevel": {
+        "label": "Mid-Senior level"
+      },
+      "department": {
+        "label": "Engineering"
+      },
+      "releasedDate": "2026-12-06T11:20:00.000Z"
+    }
+  ]
+}

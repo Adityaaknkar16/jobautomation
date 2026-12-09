@@ -1,5 +1,13 @@
 import { ApiError } from '../utils/apiError.js';
 
+let mongoSanitizeFn = null;
+try {
+  const mod = await import('express-mongo-sanitize');
+  mongoSanitizeFn = mod.default?.sanitize || mod.sanitize || null;
+} catch {
+  mongoSanitizeFn = null;
+}
+
 /**
  * Recursively reject/strip MongoDB query operator keys (`$...`) and dotted paths
  * from untrusted request payloads to block NoSQL injection.
@@ -33,6 +41,11 @@ export function sanitizeNoSqlMiddleware(req, _res, next) {
         'UNSAFE_INPUT'
       )
     );
+  }
+  if (mongoSanitizeFn) {
+    if (req.body && typeof req.body === 'object') req.body = mongoSanitizeFn(req.body);
+    if (req.query && typeof req.query === 'object') req.query = mongoSanitizeFn(req.query);
+    if (req.params && typeof req.params === 'object') req.params = mongoSanitizeFn(req.params);
   }
   return next();
 }

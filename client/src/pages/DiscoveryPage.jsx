@@ -5,6 +5,7 @@ import {
   AlertTriangle,
   BookmarkPlus,
   CheckCircle2,
+  CheckSquare,
   ClipboardPaste,
   ExternalLink,
   GraduationCap,
@@ -15,12 +16,23 @@ import {
   RefreshCw,
   Search,
   Sparkles,
+  Square,
   Trash2,
+  TrendingUp,
   XCircle,
 } from 'lucide-react';
 import { api } from '../lib/api.js';
+import { RoleProfilePanel } from '../components/discovery/RoleProfilePanel.jsx';
+import { DiscoveryStatusPanel } from '../components/discovery/DiscoveryStatusPanel.jsx';
+import { SavedSearchesPanel } from '../components/discovery/SavedSearchesPanel.jsx';
 
 const PLATFORM_OPTIONS = [
+  {
+    value: 'auto',
+    label: 'Auto-Detect from URL (ATS / Career Page / RSS / Sitemap)',
+    needsSlug: true,
+    placeholder: 'https://company.com/careers or boards.greenhouse.io/stripe',
+  },
   { value: 'arbeitnow', label: 'Arbeitnow (Public Job Board API)', needsSlug: false, placeholder: '' },
   { value: 'himalayas', label: 'Himalayas (Public Remote API)', needsSlug: false, placeholder: '' },
   { value: 'jobicy', label: 'Jobicy (Public Remote Jobs API)', needsSlug: false, placeholder: '' },
@@ -30,10 +42,19 @@ const PLATFORM_OPTIONS = [
   { value: 'remoteok', label: 'RemoteOK (Public API)', needsSlug: false, placeholder: '' },
   { value: 'weworkremotely', label: 'WeWorkRemotely (RSS)', needsSlug: false, placeholder: '' },
   { value: 'hn_hiring', label: "Hacker News Who's Hiring", needsSlug: false, placeholder: '' },
+  { value: 'adzuna', label: 'Adzuna India (Requires ADZUNA_* Env Keys)', needsSlug: false, placeholder: '' },
+  { value: 'jooble', label: 'Jooble (Requires JOOBLE_API_KEY)', needsSlug: false, placeholder: '' },
   { value: 'greenhouse', label: 'Greenhouse (Company Board)', needsSlug: true, placeholder: 'e.g. stripe (or full URL)' },
   { value: 'lever', label: 'Lever (Company Board)', needsSlug: true, placeholder: 'e.g. netflix (or full URL)' },
   { value: 'ashby', label: 'Ashby (Company Board)', needsSlug: true, placeholder: 'e.g. linear (or full URL)' },
   { value: 'workable', label: 'Workable (Company Board)', needsSlug: true, placeholder: 'e.g. company-slug (or full URL)' },
+  { value: 'smartrecruiters', label: 'SmartRecruiters (Company Board)', needsSlug: true, placeholder: 'e.g. company-slug (or full URL)' },
+  { value: 'recruitee', label: 'Recruitee (Company Board)', needsSlug: true, placeholder: 'e.g. company-slug (or full URL)' },
+  { value: 'teamtailor', label: 'Teamtailor (Public RSS Feed)', needsSlug: true, placeholder: 'e.g. company-slug (or RSS URL)' },
+  { value: 'personio', label: 'Personio (Public XML Feed)', needsSlug: true, placeholder: 'e.g. company-slug (or XML URL)' },
+  { value: 'career_page', label: 'Company Career Page (Schema.org / Sitemap)', needsSlug: true, placeholder: 'https://company.com/careers' },
+  { value: 'sitemap', label: 'Sitemap XML Jobs Feed', needsSlug: true, placeholder: 'https://company.com/sitemap.xml' },
+  { value: 'rss', label: 'Custom RSS / Atom Feed', needsSlug: true, placeholder: 'https://company.com/jobs.rss' },
 ];
 
 const STARTER_QUICK_PLATFORMS = [
@@ -71,10 +92,21 @@ const PLATFORM_LABELS = {
   remoteok: 'RemoteOK',
   weworkremotely: 'WeWorkRemotely',
   hn_hiring: 'HN Hiring',
+  adzuna: 'Adzuna',
+  jooble: 'Jooble',
   greenhouse: 'Greenhouse',
   lever: 'Lever',
   ashby: 'Ashby',
   workable: 'Workable',
+  smartrecruiters: 'SmartRecruiters',
+  recruitee: 'Recruitee',
+  teamtailor: 'Teamtailor',
+  personio: 'Personio',
+  career_page: 'Career Page',
+  sitemap: 'Sitemap',
+  rss: 'RSS / Atom',
+  manual_capture: 'Captured',
+  extension: 'Extension',
 };
 
 const VERDICT_BADGE_STYLES = {
@@ -166,10 +198,46 @@ export function DiscoveryPage() {
   const [platformFilter, setPlatformFilter] = useState('all');
   const [regionFilter, setRegionFilter] = useState('all');
   const [workModeFilter, setWorkModeFilter] = useState('all');
+  const [remoteTypeFilter, setRemoteTypeFilter] = useState('all');
+  const [cityFilter, setCityFilter] = useState('');
+  const [postedWithinFilter, setPostedWithinFilter] = useState('all');
+  const [lifecycleFilter, setLifecycleFilter] = useState('open');
   const [jobTypeFilter, setJobTypeFilter] = useState('all');
   const [searchText, setSearchText] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [minScoreFilter, setMinScoreFilter] = useState(0);
+  const [scoreFilterInitialized, setScoreFilterInitialized] = useState(false);
+  const [sortBy, setSortBy] = useState('match');
   const [expandedJobId, setExpandedJobId] = useState(null);
+  const [expandedJobDetails, setExpandedJobDetails] = useState({});
+  const [loadingDetailId, setLoadingDetailId] = useState(null);
+
+  const handleToggleJobDetail = async (job) => {
+    const id = job._id;
+    if (expandedJobId === id) {
+      setExpandedJobId(null);
+      return;
+    }
+    setExpandedJobId(id);
+    if (!job.description && !expandedJobDetails[id]) {
+      setLoadingDetailId(id);
+      try {
+        const res = await api.get(`/discover/inbox/${id}`);
+        if (res?.userJob) {
+          setExpandedJobDetails((prev) => ({ ...prev, [id]: res.userJob }));
+        }
+      } catch {
+        // Fallback cleanly if detail call is unavailable
+      } finally {
+        setLoadingDetailId(null);
+      }
+    }
+  };
+  const [verdictBreakdownJobId, setVerdictBreakdownJobId] = useState(null);
+  const [selectedJobIds, setSelectedJobIds] = useState([]);
+  const [sourceTestResults, setSourceTestResults] = useState({});
+  const [discoveredCompaniesResult, setDiscoveredCompaniesResult] = useState(null);
+  const [capturePreviewResult, setCapturePreviewResult] = useState(null);
   const [msg, setMsg] = useState({ type: '', text: '' });
   const [lastCrawlSummary, setLastCrawlSummary] = useState(null);
 
@@ -184,13 +252,14 @@ export function DiscoveryPage() {
     workMode: 'all',
     jobType: 'all',
     includeGlobalStarterBoards: true,
+    matchProfile: true,
   });
   const [liveResults, setLiveResults] = useState(null);
 
   // Source creation form
   const [sourceForm, setSourceForm] = useState({
     name: '',
-    platform: 'greenhouse',
+    platform: 'auto',
     companyIdentifier: '',
     keywordsText: '',
     locationsText: '',
@@ -220,10 +289,36 @@ export function DiscoveryPage() {
   const selectedPlatformMeta =
     PLATFORM_OPTIONS.find((p) => p.value === sourceForm.platform) || PLATFORM_OPTIONS[0];
 
-  const { data: profileData } = useQuery({
+  const { data: profileData, isFetched: profileFetched } = useQuery({
     queryKey: ['profile'],
     queryFn: () => api.get('/profile'),
   });
+
+  const { data: masterData, isFetched: masterFetched } = useQuery({
+    queryKey: ['resumes', 'master'],
+    queryFn: () => api.get('/resumes/master'),
+  });
+
+  const hasCandidateFileOrProfile = Boolean(
+    masterData?.resume?.rawText?.trim() ||
+      (profileData?.profile?.skills || []).length > 0 ||
+      profileData?.profile?.currentTitle?.trim()
+  );
+
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedSearch(searchText.trim()), 250);
+    return () => clearTimeout(t);
+  }, [searchText]);
+
+  useEffect(() => {
+    if (scoreFilterInitialized) return;
+    if (profileFetched && masterFetched) {
+      if (hasCandidateFileOrProfile) {
+        setMinScoreFilter(20);
+      }
+      setScoreFilterInitialized(true);
+    }
+  }, [scoreFilterInitialized, profileFetched, masterFetched, hasCandidateFileOrProfile]);
 
   useEffect(() => {
     const p = profileData?.profile;
@@ -237,19 +332,42 @@ export function DiscoveryPage() {
     }
   }, [profileData?.profile?.isFresher]);
 
-  const { data: sourcesData, isLoading: loadingSources } = useQuery({
+  const { data: sourcesData, isLoading: loadingSources, error: sourcesError } = useQuery({
     queryKey: ['sources'],
     queryFn: () => api.get('/sources'),
   });
 
-  const { data: inboxData, isLoading: loadingInbox } = useQuery({
-    queryKey: ['discover', 'inbox', inboxFilter, platformFilter, regionFilter, workModeFilter, jobTypeFilter],
+  const { data: inboxData, isLoading: loadingInbox, error: inboxError } = useQuery({
+    queryKey: [
+      'discover',
+      'inbox',
+      inboxFilter,
+      platformFilter,
+      regionFilter,
+      workModeFilter,
+      remoteTypeFilter,
+      cityFilter,
+      postedWithinFilter,
+      lifecycleFilter,
+      jobTypeFilter,
+      minScoreFilter,
+      fresherOnly,
+      sortBy,
+      debouncedSearch,
+    ],
     queryFn: () => {
-      const qs = new URLSearchParams({ status: inboxFilter });
+      const qs = new URLSearchParams({ status: inboxFilter, sort: sortBy });
       if (platformFilter !== 'all') qs.set('platform', platformFilter);
       if (regionFilter !== 'all') qs.set('region', regionFilter);
       if (workModeFilter !== 'all') qs.set('workMode', workModeFilter);
+      if (remoteTypeFilter !== 'all') qs.set('remoteType', remoteTypeFilter);
+      if (cityFilter.trim()) qs.set('city', cityFilter.trim());
+      if (postedWithinFilter !== 'all') qs.set('postedWithin', postedWithinFilter);
+      if (lifecycleFilter !== 'open') qs.set('lifecycleStatus', lifecycleFilter);
       if (jobTypeFilter !== 'all') qs.set('jobType', jobTypeFilter);
+      if (minScoreFilter > 0) qs.set('minScore', String(minScoreFilter));
+      if (fresherOnly) qs.set('fresher', 'true');
+      if (debouncedSearch) qs.set('q', debouncedSearch);
       return api.get(`/discover/inbox?${qs.toString()}`);
     },
   });
@@ -276,6 +394,8 @@ export function DiscoveryPage() {
   const jobTypeCounts = inboxData?.jobTypeCounts || {};
   const totalInboxCount = inboxData?.totalCount ?? rawInboxJobs.length;
   const searchLinks = searchLinksData?.links || [];
+  const sourcesFailed = Boolean(sourcesError) && !sourcesData;
+  const inboxFailed = Boolean(inboxError) && !inboxData;
 
   const configuredSourceKeys = new Set(
     sources.map((s) => `${s.platform}:${s.companyIdentifier || ''}`)
@@ -284,14 +404,16 @@ export function DiscoveryPage() {
     (k) => !configuredSourceKeys.has(k)
   ).length;
 
-  const filteredInboxJobs = rawInboxJobs.filter((job) => {
+  const filteredInboxJobs = inboxFailed ? [] : rawInboxJobs.filter((job) => {
     if ((job.matchScore ?? 0) < minScoreFilter) return false;
     if (fresherOnly && !isFresherFriendlyRole(job)) return false;
     if (!searchText.trim()) return true;
-    const needle = searchText.trim().toLowerCase();
-    return [job.company, job.title, job.location, job.platform]
+    const hay = [job.company, job.title, job.location, job.platform, job.description]
       .filter(Boolean)
-      .some((v) => v.toLowerCase().includes(needle));
+      .join(' ')
+      .toLowerCase();
+    const terms = searchText.trim().toLowerCase().split(/[\s,]+/).filter(Boolean);
+    return terms.every((t) => hay.includes(t));
   });
 
   const runDiscoveryMutation = useMutation({
@@ -348,10 +470,14 @@ export function DiscoveryPage() {
         type: res.jobs?.length > 0 || okCount > 0 ? 'success' : 'error',
         text:
           res.jobs?.length > 0
-            ? `Found ${res.jobs.length} live matching job(s) across ${okCount} public source(s).`
+            ? `Found ${res.jobs.length} live matching job(s) across ${okCount} public source(s)${
+                res.profileApplied ? ' matched to your resume & profile' : ''
+              }.`
             : errStatuses.length > 0 && okCount === 0
               ? `Live search could not reach public feeds (${errStatuses[0].error}).`
-              : `Searched ${okCount} public feed(s) — 0 matches for your current keywords/location. Try broader keywords.`,
+              : quickForm.matchProfile && res.hasProfileOrResume
+                ? `Searched ${okCount} public feed(s) — 0 matches fit your current keywords & resume filter. Try broader keywords or uncheck "Match my Resume & Profile".`
+                : `Searched ${okCount} public feed(s) — 0 matches for your current keywords/location. Try broader keywords.`,
       });
     },
     onError: (err) => setMsg({ type: 'error', text: err.message || 'Quick search failed.' }),
@@ -359,19 +485,62 @@ export function DiscoveryPage() {
 
   const createSourceMutation = useMutation({
     mutationFn: (payload) => api.post('/sources', payload),
-    onSuccess: () => {
+    onSuccess: (res) => {
       queryClient.invalidateQueries({ queryKey: ['sources'] });
       setSourceForm({
         name: '',
-        platform: 'greenhouse',
+        platform: 'auto',
         companyIdentifier: '',
         keywordsText: '',
         locationsText: '',
         schedule: 'daily',
       });
-      setMsg({ type: 'success', text: 'Discovery source saved.' });
+      const resolvedPlatform = res?.resolved?.platform || res?.source?.platform;
+      setMsg({
+        type: 'success',
+        text: resolvedPlatform
+          ? `Discovery source saved (${PLATFORM_LABELS[resolvedPlatform] || resolvedPlatform}).`
+          : 'Discovery source saved.',
+      });
     },
     onError: (err) => setMsg({ type: 'error', text: err.message || 'Failed to add source.' }),
+  });
+
+  const testSourceMutation = useMutation({
+    mutationFn: (id) => api.post(`/sources/${id}/test`, {}),
+    onSuccess: (res, id) => {
+      setSourceTestResults((prev) => ({ ...prev, [id]: res }));
+      queryClient.invalidateQueries({ queryKey: ['discover', 'status'] });
+    },
+    onError: (err, id) => {
+      setSourceTestResults((prev) => ({
+        ...prev,
+        [id]: { ok: false, error: err.message || 'Source test failed.' },
+      }));
+    },
+  });
+
+  const discoverCompaniesMutation = useMutation({
+    mutationFn: () => api.post('/sources/discover-companies', {}),
+    onSuccess: (res) => {
+      setDiscoveredCompaniesResult(res);
+      queryClient.invalidateQueries({ queryKey: ['sources'] });
+      queryClient.invalidateQueries({ queryKey: ['discover', 'status'] });
+      if (!res.configured) {
+        setMsg({
+          type: 'error',
+          text:
+            res.message ||
+            'No Search API key configured (BRAVE_SEARCH_API_KEY, GOOGLE_SEARCH_API_KEY + GOOGLE_SEARCH_CX, or SERPAPI_KEY).',
+        });
+      } else {
+        setMsg({
+          type: 'success',
+          text: `Discovered ${res.discoveredCount ?? 0} verified ATS company board(s) via ${res.providerUsed}.`,
+        });
+      }
+    },
+    onError: (err) => setMsg({ type: 'error', text: err.message || 'Company discovery failed.' }),
   });
 
   const seedPresetsMutation = useMutation({
@@ -422,6 +591,57 @@ export function DiscoveryPage() {
     },
     onError: (err) => setMsg({ type: 'error', text: err.message }),
   });
+
+  const bulkInboxMutation = useMutation({
+    mutationFn: ({ ids, action }) => api.post('/discover/inbox/bulk', { ids, action }),
+    onSuccess: (res) => {
+      setSelectedJobIds([]);
+      queryClient.invalidateQueries({ queryKey: ['discover', 'inbox'] });
+      queryClient.invalidateQueries({ queryKey: ['jobs'] });
+      setMsg({
+        type: 'success',
+        text:
+          res.action === 'save'
+            ? `Saved ${res.affectedCount ?? 0} selected job(s) to your Tracker.`
+            : `Dismissed ${res.affectedCount ?? 0} selected job(s) from Inbox.`,
+      });
+    },
+    onError: (err) => setMsg({ type: 'error', text: err.message || 'Bulk inbox action failed.' }),
+  });
+
+  const captureUrlMutation = useMutation({
+    mutationFn: (payload) => api.post('/discover/capture', payload),
+    onSuccess: (res) => {
+      setCapturePreviewResult(res);
+      if (res?.job) {
+        setPasteForm((prev) => ({
+          ...prev,
+          company: res.job.company || prev.company,
+          title: res.job.title || prev.title,
+          location: res.job.location || prev.location,
+          salaryRangeText: res.job.salaryRangeText || prev.salaryRangeText,
+          jdText: res.job.description || prev.jdText,
+          link: res.job.link || prev.link,
+        }));
+      }
+      if (res?.stored) {
+        queryClient.invalidateQueries({ queryKey: ['discover', 'inbox'] });
+      }
+      setMsg({
+        type: 'success',
+        text: res?.stored
+          ? `Extracted & scored "${res.job?.title || 'Job'}" (${res.job?.matchScore ?? 0}% match) and added to Inbox.`
+          : `Extracted & scored "${res.job?.title || 'Job'}" (${res.job?.matchScore ?? 0}% match).`,
+      });
+    },
+    onError: (err) => setMsg({ type: 'error', text: err.message || 'Could not extract URL/JD.' }),
+  });
+
+  const toggleJobSelection = (jobId) => {
+    setSelectedJobIds((prev) =>
+      prev.includes(jobId) ? prev.filter((id) => id !== jobId) : [...prev, jobId]
+    );
+  };
 
   const handleTailorFromInbox = async (job) => {
     try {
@@ -593,6 +813,7 @@ export function DiscoveryPage() {
             workMode: quickForm.workMode,
             jobType: quickForm.jobType,
             includeGlobalStarterBoards: quickForm.includeGlobalStarterBoards,
+            matchProfile: quickForm.matchProfile,
           });
         }}
         className="card space-y-3 p-4"
@@ -732,6 +953,18 @@ export function DiscoveryPage() {
             />
             <span>Include India WFO &amp; Global Company Boards + Internships</span>
           </label>
+
+          <label className="inline-flex cursor-pointer items-center gap-1.5 font-medium text-slate-700 dark:text-slate-200">
+            <input
+              type="checkbox"
+              checked={Boolean(quickForm.matchProfile)}
+              onChange={(e) =>
+                setQuickForm((p) => ({ ...p, matchProfile: e.target.checked }))
+              }
+              className="h-3.5 w-3.5 rounded border-slate-300 text-brand-600 focus:ring-brand-500"
+            />
+            <span>Match my Resume &amp; Profile</span>
+          </label>
         </div>
 
         {liveResults && (
@@ -804,6 +1037,11 @@ export function DiscoveryPage() {
                           {job.location ? ` • ${job.location}` : ''}
                           {job.salaryRangeText ? ` • ${job.salaryRangeText}` : ''}
                         </p>
+                        {job.matchedSkills?.length > 0 && (
+                          <p className="text-[11px] text-emerald-700 dark:text-emerald-300">
+                            Matched from your file/profile: {job.matchedSkills.join(', ')}
+                          </p>
+                        )}
                         {job.qualityFlags?.length > 0 && (
                           <p className="text-amber-700 dark:text-amber-300">
                             Flags: {job.qualityFlags.map((f) => f.label).join(', ')}
@@ -860,8 +1098,11 @@ export function DiscoveryPage() {
       <div className="flex flex-wrap gap-2 border-b border-slate-200 pb-3 dark:border-slate-800">
         {[
           { id: 'inbox', label: `Jobs Inbox (${totalInboxCount})` },
-          { id: 'sources', label: `Discovery Sources (${sources.length})` },
-          { id: 'search', label: 'Safe Board Links & Quick Paste' },
+          { id: 'profile', label: 'Role Profile' },
+          { id: 'sources', label: `Sources & Companies (${sources.length})` },
+          { id: 'saved_searches', label: 'Saved Searches' },
+          { id: 'status', label: 'Status & Debugger' },
+          { id: 'search', label: 'Safe Links & Capture' },
         ].map((tab) => (
           <button
             key={tab.id}
@@ -964,10 +1205,40 @@ export function DiscoveryPage() {
                     className="input-field w-16 py-1 text-xs"
                   />
                 </label>
+                <select
+                  value={sortBy}
+                  onChange={(e) => setSortBy(e.target.value)}
+                  aria-label="Sort inbox jobs"
+                  className="input-field w-auto py-1.5 text-xs"
+                >
+                  <option value="match">Sort: Best Match %</option>
+                  <option value="recent">Sort: Most Recent</option>
+                </select>
               </div>
             </div>
 
             <div className="flex flex-wrap items-center gap-3 border-t border-slate-100 pt-2.5 text-[11px] dark:border-slate-800">
+              <div className="flex flex-wrap items-center gap-1">
+                <span className="font-medium text-slate-500 dark:text-slate-400">Resume Fit:</span>
+                {[
+                  { id: 20, label: 'Recommended (20%+)' },
+                  { id: 45, label: 'Strong Match (45%+)' },
+                  { id: 0, label: 'All Results' },
+                ].map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setMinScoreFilter(opt.id)}
+                    className={`rounded-full px-2.5 py-1 font-medium transition ${
+                      minScoreFilter === opt.id
+                        ? 'bg-brand-600 text-white'
+                        : 'bg-slate-100 text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
               <div className="flex flex-wrap items-center gap-1">
                 <span className="font-medium text-slate-500 dark:text-slate-400">Type:</span>
                 {[
@@ -1061,6 +1332,79 @@ export function DiscoveryPage() {
               </div>
             </div>
 
+            <div className="flex flex-wrap items-center gap-3 border-t border-slate-100 pt-2.5 text-[11px] dark:border-slate-800">
+              <div className="flex flex-wrap items-center gap-1">
+                <span className="font-medium text-slate-500 dark:text-slate-400">Posted:</span>
+                {[
+                  { id: 'all', label: 'Any Time' },
+                  { id: '24h', label: 'Last 24h' },
+                  { id: '3d', label: '3 Days' },
+                  { id: '7d', label: '7 Days' },
+                ].map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setPostedWithinFilter(opt.id)}
+                    className={`rounded-full px-2.5 py-1 font-medium transition ${
+                      postedWithinFilter === opt.id
+                        ? 'bg-indigo-600 text-white'
+                        : 'bg-slate-100 text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1">
+                <span className="font-medium text-slate-500 dark:text-slate-400">Lifecycle:</span>
+                {[
+                  { id: 'open', label: 'Open' },
+                  { id: 'closed', label: 'Closed' },
+                  { id: 'all', label: 'All' },
+                ].map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setLifecycleFilter(opt.id)}
+                    className={`rounded-full px-2.5 py-1 font-medium transition ${
+                      lifecycleFilter === opt.id
+                        ? 'bg-slate-700 text-white dark:bg-slate-200 dark:text-slate-900'
+                        : 'bg-slate-100 text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                <span className="font-medium text-slate-500 dark:text-slate-400">Remote:</span>
+                <select
+                  value={remoteTypeFilter}
+                  onChange={(e) => setRemoteTypeFilter(e.target.value)}
+                  aria-label="Filter by remote type"
+                  className="input-field w-auto py-1 text-[11px]"
+                >
+                  <option value="all">All Remote Types</option>
+                  <option value="remote">Remote</option>
+                  <option value="hybrid">Hybrid</option>
+                  <option value="onsite">Onsite</option>
+                </select>
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                <span className="font-medium text-slate-500 dark:text-slate-400">City:</span>
+                <input
+                  type="text"
+                  value={cityFilter}
+                  onChange={(e) => setCityFilter(e.target.value)}
+                  placeholder="Bengaluru, Pune..."
+                  className="input-field w-32 py-1 text-[11px]"
+                />
+              </div>
+            </div>
+
             {Object.keys(platformCounts).length > 0 && (
               <div className="flex flex-wrap items-center gap-1.5 border-t border-slate-100 pt-2.5 dark:border-slate-800">
                 <span className="mr-1 text-[11px] font-medium text-slate-500 dark:text-slate-400">
@@ -1102,64 +1446,184 @@ export function DiscoveryPage() {
               Loading discovered jobs...
             </div>
           ) : filteredInboxJobs.length === 0 ? (
-            <div className="card p-8 text-center">
+            <div className="card space-y-3 p-8 text-center">
               <p className="text-sm font-medium text-slate-700 dark:text-slate-200">
-                No jobs in this view yet.
+                {totalInboxCount > 0
+                  ? `No jobs matched your active filters (${totalInboxCount} discovered job(s) in this status tab).`
+                  : 'No jobs in this view yet.'}
               </p>
-              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                Add a public company board or developer job feed in Discovery Sources, then click
-                "Run Discovery Now".
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                {totalInboxCount > 0
+                  ? 'Lower the Resume Fit threshold or reset active filters to inspect other roles.'
+                  : 'Add a public company board or developer job feed in Discovery Sources, then click "Run Discovery Now".'}
               </p>
+              {totalInboxCount > 0 && (
+                <div className="flex justify-center">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMinScoreFilter(0);
+                      setFresherOnly(false);
+                      setSearchText('');
+                      setPlatformFilter('all');
+                      setRegionFilter('all');
+                      setWorkModeFilter('all');
+                      setRemoteTypeFilter('all');
+                      setCityFilter('');
+                      setPostedWithinFilter('all');
+                      setLifecycleFilter('open');
+                      setJobTypeFilter('all');
+                    }}
+                    className="btn-secondary px-3 py-1.5 text-xs"
+                  >
+                    Show All Discovered Jobs
+                  </button>
+                </div>
+              )}
             </div>
           ) : (
             <div className="space-y-4">
+              {/* Bulk Action Toolbar */}
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs dark:border-slate-800 dark:bg-slate-900/60">
+                <div className="flex items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const allIds = filteredInboxJobs.map((j) => j._id);
+                      const allSelected =
+                        allIds.length > 0 && allIds.every((id) => selectedJobIds.includes(id));
+                      setSelectedJobIds(allSelected ? [] : allIds);
+                    }}
+                    className="inline-flex items-center gap-1.5 font-medium text-slate-700 hover:text-brand-600 dark:text-slate-300"
+                  >
+                    {filteredInboxJobs.length > 0 &&
+                    filteredInboxJobs.every((j) => selectedJobIds.includes(j._id)) ? (
+                      <CheckSquare className="h-4 w-4 text-brand-600" />
+                    ) : (
+                      <Square className="h-4 w-4" />
+                    )}
+                    <span>
+                      Select All ({filteredInboxJobs.length})
+                    </span>
+                  </button>
+                  {selectedJobIds.length > 0 && (
+                    <span className="rounded bg-brand-100 px-2 py-0.5 font-semibold text-brand-800 dark:bg-brand-950/50 dark:text-brand-200">
+                      {selectedJobIds.length} selected
+                    </span>
+                  )}
+                </div>
+                {selectedJobIds.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => bulkInboxMutation.mutate({ ids: selectedJobIds, action: 'save' })}
+                      disabled={bulkInboxMutation.isPending}
+                      className="btn-primary px-2.5 py-1 text-xs"
+                    >
+                      <BookmarkPlus className="h-3.5 w-3.5" />
+                      <span>Save Selected ({selectedJobIds.length})</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => bulkInboxMutation.mutate({ ids: selectedJobIds, action: 'dismiss' })}
+                      disabled={bulkInboxMutation.isPending}
+                      className="btn-secondary px-2.5 py-1 text-xs text-rose-600 dark:text-rose-400"
+                    >
+                      <XCircle className="h-3.5 w-3.5" />
+                      <span>Dismiss Selected</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+
               {filteredInboxJobs.map((job) => {
                 const safeLink = isSafeHttpUrl(job.link);
                 const verdictStyle =
                   VERDICT_BADGE_STYLES[job.verdict] || VERDICT_BADGE_STYLES.Maybe;
                 const isExpanded = expandedJobId === job._id;
+                const isSelected = selectedJobIds.includes(job._id);
+                const showVerdictBreakdown = verdictBreakdownJobId === job._id;
+                const mergedSources = Array.isArray(job.sources) ? job.sources : [];
 
                 return (
                   <div key={job._id} className="card p-5 space-y-3">
                     <div className="flex flex-wrap items-start justify-between gap-4">
-                      <div className="space-y-1">
-                        <div className="flex flex-wrap items-center gap-2">
-                          {safeLink ? (
-                            <a
-                              href={job.link}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="inline-flex items-center gap-1 text-base font-semibold text-slate-900 hover:text-brand-600 dark:text-white dark:hover:text-brand-400"
-                            >
-                              <span>{job.title}</span>
-                              <ExternalLink className="h-3.5 w-3.5 shrink-0" />
-                            </a>
-                          ) : (
-                            <h3 className="text-base font-semibold text-slate-900 dark:text-white">
-                              {job.title}
-                            </h3>
-                          )}
-                          <span className="rounded bg-slate-100 px-2 py-0.5 text-[11px] font-medium uppercase text-slate-600 dark:bg-slate-800 dark:text-slate-300">
-                            {job.platform}
-                          </span>
-                          {renderJobTaxonomyBadges(job)}
-                          {job.repostCount > 1 && (
-                            <span className="rounded bg-amber-100 px-2 py-0.5 text-[11px] font-medium text-amber-800 dark:bg-amber-950/50 dark:text-amber-200">
-                              Seen {job.repostCount}x
+                      <div className="flex items-start gap-2.5">
+                        <input
+                          type="checkbox"
+                          checked={isSelected}
+                          onChange={() => toggleJobSelection(job._id)}
+                          aria-label={`Select ${job.title}`}
+                          className="mt-1 h-4 w-4 rounded border-slate-300 text-brand-600 focus:ring-brand-500"
+                        />
+                        <div className="space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            {safeLink ? (
+                              <a
+                                href={job.link}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 text-base font-semibold text-slate-900 hover:text-brand-600 dark:text-white dark:hover:text-brand-400"
+                              >
+                                <span>{job.title}</span>
+                                <ExternalLink className="h-3.5 w-3.5 shrink-0" />
+                              </a>
+                            ) : (
+                              <h3 className="text-base font-semibold text-slate-900 dark:text-white">
+                                {job.title}
+                              </h3>
+                            )}
+                            <span className="rounded bg-slate-100 px-2 py-0.5 text-[11px] font-medium uppercase text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                              {PLATFORM_LABELS[job.platform] || job.platform}
                             </span>
+                            {mergedSources.length > 1 && (
+                              <span
+                                className="rounded bg-indigo-50 px-2 py-0.5 text-[11px] font-medium text-indigo-700 dark:bg-indigo-950/40 dark:text-indigo-300"
+                                title={mergedSources.map((s) => s.source || s.platform).filter(Boolean).join(', ')}
+                              >
+                                {mergedSources.length} sources
+                              </span>
+                            )}
+                            {renderJobTaxonomyBadges(job)}
+                            {job.seniority && job.seniority !== 'unknown' && (
+                              <span className="rounded bg-slate-100 px-2 py-0.5 text-[11px] font-medium capitalize text-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                                {job.seniority}
+                              </span>
+                            )}
+                            {job.confidence === 'low' && (
+                              <span className="rounded bg-amber-100 px-2 py-0.5 text-[11px] font-medium text-amber-800 dark:bg-amber-950/50 dark:text-amber-300">
+                                Low confidence (HTML fallback)
+                              </span>
+                            )}
+                            {job.lifecycleStatus === 'closed' && (
+                              <span className="rounded bg-rose-100 px-2 py-0.5 text-[11px] font-medium text-rose-700 dark:bg-rose-950/50 dark:text-rose-300">
+                                Closed
+                              </span>
+                            )}
+                            {job.repostCount > 1 && (
+                              <span className="rounded bg-amber-100 px-2 py-0.5 text-[11px] font-medium text-amber-800 dark:bg-amber-950/50 dark:text-amber-200">
+                                Seen {job.repostCount}x
+                              </span>
+                            )}
+                          </div>
+
+                          <p className="text-sm text-slate-600 dark:text-slate-300">
+                            <span className="font-medium text-slate-800 dark:text-slate-100">
+                              {job.company}
+                            </span>
+                            {job.location ? ` • ${job.location}` : ''}
+                            {job.salaryRangeText ? ` • ${job.salaryRangeText}` : ''}
+                            {job.postedDate
+                              ? ` • Posted ${new Date(job.postedDate).toLocaleDateString()}`
+                              : ''}
+                          </p>
+
+                          {job.attribution && (
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                              Source attribution: {job.attribution}
+                            </p>
                           )}
                         </div>
-
-                        <p className="text-sm text-slate-600 dark:text-slate-300">
-                          <span className="font-medium text-slate-800 dark:text-slate-100">
-                            {job.company}
-                          </span>
-                          {job.location ? ` • ${job.location}` : ''}
-                          {job.salaryRangeText ? ` • ${job.salaryRangeText}` : ''}
-                          {job.postedDate
-                            ? ` • Posted ${new Date(job.postedDate).toLocaleDateString()}`
-                            : ''}
-                        </p>
                       </div>
 
                       <div className="flex items-center gap-2">
@@ -1220,20 +1684,117 @@ export function DiscoveryPage() {
                       </div>
                     )}
 
-                    {/* Expandable Description */}
-                    {job.description && (
+                    {/* Explainable Why Matched / What's Missing & Diffs */}
+                    {(job.whyMatched?.length > 0 || job.whatsMissing?.length > 0) && (
+                      <div className="grid gap-2 text-xs sm:grid-cols-2">
+                        {job.whyMatched?.length > 0 && (
+                          <div className="rounded-lg border border-emerald-200/70 bg-emerald-50/50 px-3 py-2 dark:border-emerald-900/40 dark:bg-emerald-950/20">
+                            <p className="mb-1 font-semibold text-emerald-800 dark:text-emerald-300">
+                              Why matched
+                            </p>
+                            <ul className="list-disc space-y-0.5 pl-4 text-emerald-900 dark:text-emerald-200">
+                              {job.whyMatched.map((item, idx) => (
+                                <li key={idx}>{item}</li>
+                              ))}
+                            </ul>
+                          </div>
+                        )}
+                        {job.whatsMissing?.length > 0 && (
+                          <div className="rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-2 dark:border-slate-800 dark:bg-slate-900/40">
+                            <p className="mb-1 font-semibold text-slate-700 dark:text-slate-300">
+                              What&apos;s missing / notes
+                            </p>
+                            <ul className="list-disc space-y-0.5 pl-4 text-slate-600 dark:text-slate-400">
+                              {job.whatsMissing.map((item, idx) => (
+                                <li key={idx}>{item}</li>
+                              ))}
+                            </ul>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Inline Score Breakdown (Should I Apply) */}
+                    {showVerdictBreakdown && job.scoreBreakdown && (
+                      <div className="rounded-lg border border-brand-200 bg-brand-50/40 p-3 text-xs dark:border-brand-900/40 dark:bg-brand-950/20">
+                        <p className="mb-2 font-semibold text-slate-900 dark:text-white">
+                          Weighted Score Breakdown ({job.matchScore ?? 0}/100) — Verdict: {job.verdict || 'Maybe'}
+                        </p>
+                        <div className="grid grid-cols-2 gap-2 sm:grid-cols-6">
+                          {[
+                            { label: 'Title (30%)', val: job.scoreBreakdown.titleScore },
+                            { label: 'Skills (30%)', val: job.scoreBreakdown.skillsScore },
+                            { label: 'Experience (15%)', val: job.scoreBreakdown.experienceScore },
+                            { label: 'Location (10%)', val: job.scoreBreakdown.locationScore },
+                            { label: 'Salary (5%)', val: job.scoreBreakdown.salaryScore },
+                            { label: 'Freshness (10%)', val: job.scoreBreakdown.freshnessScore },
+                          ].map((f) => (
+                            <div
+                              key={f.label}
+                              className="rounded border border-slate-200 bg-white px-2 py-1 text-center dark:border-slate-700 dark:bg-slate-900"
+                            >
+                              <p className="text-[10px] text-slate-500">{f.label}</p>
+                              <p className="font-semibold text-slate-900 dark:text-white">
+                                {f.val ?? 0}%
+                              </p>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Repost Field Diff History */}
+                    {Array.isArray(job.diffHistory) && job.diffHistory.length > 0 && (
+                      <div className="rounded-lg border border-sky-200/70 bg-sky-50/60 px-3 py-2 text-xs text-sky-900 dark:border-sky-900/40 dark:bg-sky-950/20 dark:text-sky-200">
+                        <span className="font-semibold">Updated since first seen: </span>
+                        {job.diffHistory
+                          .slice(-2)
+                          .map((d) => `${d.field} updated`)
+                          .join(' · ')}
+                      </div>
+                    )}
+
+                    {/* Expandable Description (loaded lazily on detail view when list omits heavy text) */}
+                    {(job.description || job.jobId || job.userJobId) && (
                       <div>
                         <button
                           type="button"
-                          onClick={() => setExpandedJobId(isExpanded ? null : job._id)}
+                          onClick={() => handleToggleJobDetail(job)}
                           className="text-xs font-medium text-brand-600 hover:underline dark:text-brand-400"
                         >
                           {isExpanded ? 'Hide Job Description' : 'Preview Job Description'}
                         </button>
                         {isExpanded && (
-                          <pre className="mt-2 max-h-60 overflow-y-auto whitespace-pre-wrap rounded-lg border border-slate-200 bg-slate-50 p-3 font-sans text-xs text-slate-700 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-300">
-                            {job.description}
-                          </pre>
+                          <div className="mt-2 space-y-2">
+                            {loadingDetailId === job._id ? (
+                              <p className="text-xs text-slate-500">Loading full job description...</p>
+                            ) : (
+                              <>
+                                <pre className="max-h-60 overflow-y-auto whitespace-pre-wrap rounded-lg border border-slate-200 bg-slate-50 p-3 font-sans text-xs text-slate-700 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-300">
+                                  {expandedJobDetails[job._id]?.job?.descriptionText ||
+                                    expandedJobDetails[job._id]?.description ||
+                                    job.description ||
+                                    'No description text provided by source.'}
+                                </pre>
+                                {Array.isArray(expandedJobDetails[job._id]?.versions) &&
+                                  expandedJobDetails[job._id].versions.length > 0 && (
+                                    <div className="rounded border border-slate-200 bg-slate-50/70 p-2 text-[11px] text-slate-600 dark:border-slate-800 dark:bg-slate-900/50 dark:text-slate-400">
+                                      <strong className="font-semibold">
+                                        Version history ({expandedJobDetails[job._id].versions.length}):
+                                      </strong>{' '}
+                                      {expandedJobDetails[job._id].versions
+                                        .slice(0, 3)
+                                        .map((v) =>
+                                          `${new Date(v.changedAt).toLocaleDateString()}: ${(v.changes || [])
+                                            .map((c) => c.field)
+                                            .join(', ')}`
+                                        )
+                                        .join(' | ')}
+                                    </div>
+                                  )}
+                              </>
+                            )}
+                          </div>
                         )}
                       </div>
                     )}
@@ -1275,6 +1836,17 @@ export function DiscoveryPage() {
 
                         <button
                           type="button"
+                          onClick={() =>
+                            setVerdictBreakdownJobId(showVerdictBreakdown ? null : job._id)
+                          }
+                          className="btn-secondary px-3 py-1.5 text-xs"
+                        >
+                          <TrendingUp className="h-3.5 w-3.5 text-emerald-600" />
+                          <span>{showVerdictBreakdown ? 'Hide Fit Details' : 'Should I Apply?'}</span>
+                        </button>
+
+                        <button
+                          type="button"
                           onClick={() => handleTailorFromInbox(job)}
                           className="btn-secondary px-3 py-1.5 text-xs"
                         >
@@ -1303,7 +1875,16 @@ export function DiscoveryPage() {
         </div>
       )}
 
-      {/* TAB 2: DISCOVERY SOURCES */}
+      {/* TAB 2: ROLE PROFILE */}
+      {activeTab === 'profile' && (
+        <RoleProfilePanel
+          onProfileUpdated={() => {
+            queryClient.invalidateQueries({ queryKey: ['discover', 'inbox'] });
+          }}
+        />
+      )}
+
+      {/* TAB 3: DISCOVERY SOURCES */}
       {activeTab === 'sources' && (
         <div className="grid gap-6 lg:grid-cols-12">
           <form onSubmit={handleCreateSource} className="card space-y-4 p-5 lg:col-span-5">
@@ -1348,7 +1929,9 @@ export function DiscoveryPage() {
             {selectedPlatformMeta.needsSlug && (
               <div>
                 <label className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300">
-                  Company Board Identifier / Slug *
+                  {sourceForm.platform === 'auto'
+                    ? 'Career Page, Feed, or ATS Board URL / Slug *'
+                    : 'Company Board Identifier / URL *'}
                 </label>
                 <input
                   type="text"
@@ -1420,18 +2003,49 @@ export function DiscoveryPage() {
               <h2 className="text-base font-semibold text-slate-900 dark:text-white">
                 Configured Sources
               </h2>
-              <button
-                type="button"
-                onClick={() => seedPresetsMutation.mutate()}
-                disabled={seedPresetsMutation.isPending}
-                className="btn-secondary px-3 py-1.5 text-xs"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                <span>
-                  {seedPresetsMutation.isPending ? 'Adding...' : 'Add Starter Public Crawlers'}
-                </span>
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => discoverCompaniesMutation.mutate()}
+                  disabled={discoverCompaniesMutation.isPending}
+                  className="btn-secondary px-3 py-1.5 text-xs"
+                  title="Search official web APIs for Greenhouse/Lever/Ashby company boards matching your Role Profile"
+                >
+                  <Search className="h-3.5 w-3.5 text-brand-600" />
+                  <span>
+                    {discoverCompaniesMutation.isPending
+                      ? 'Searching Boards...'
+                      : 'Discover Companies via Search API'}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => seedPresetsMutation.mutate()}
+                  disabled={seedPresetsMutation.isPending}
+                  className="btn-secondary px-3 py-1.5 text-xs"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>
+                    {seedPresetsMutation.isPending ? 'Adding...' : 'Add Starter Public Crawlers'}
+                  </span>
+                </button>
+              </div>
             </div>
+            {discoveredCompaniesResult && (
+              <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs dark:border-slate-800 dark:bg-slate-900/50">
+                {discoveredCompaniesResult.configured ? (
+                  <p>
+                    Discovered{' '}
+                    <strong>{discoveredCompaniesResult.discoveredCount ?? 0}</strong> new board(s)
+                    via <strong>{discoveredCompaniesResult.providerUsed}</strong>.
+                  </p>
+                ) : (
+                  <p className="text-amber-700 dark:text-amber-300">
+                    {discoveredCompaniesResult.message}
+                  </p>
+                )}
+              </div>
+            )}
             {loadingSources ? (
               <div className="card p-6 text-sm text-slate-500">Loading sources...</div>
             ) : sources.length === 0 ? (
@@ -1449,8 +2063,18 @@ export function DiscoveryPage() {
                           {src.name}
                         </span>
                         <span className="rounded bg-slate-100 px-2 py-0.5 text-[11px] font-medium uppercase text-slate-700 dark:bg-slate-800 dark:text-slate-300">
-                          {src.platform}
+                          {PLATFORM_LABELS[src.platform] || src.platform}
                         </span>
+                        {src.origin === 'discovered' && (
+                          <span className="rounded bg-indigo-50 px-2 py-0.5 text-[11px] font-medium text-indigo-700 dark:bg-indigo-950/40 dark:text-indigo-300">
+                            Discovered
+                          </span>
+                        )}
+                        {src.origin === 'seed' && (
+                          <span className="rounded bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-400">
+                            Seed
+                          </span>
+                        )}
                         {src.companyIdentifier && (
                           <span className="text-xs text-slate-500 dark:text-slate-400">
                             slug: <code>{src.companyIdentifier}</code>
@@ -1465,6 +2089,15 @@ export function DiscoveryPage() {
                     </div>
 
                     <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => testSourceMutation.mutate(src._id)}
+                        disabled={testSourceMutation.isPending}
+                        className="btn-secondary px-2.5 py-1 text-xs"
+                        title="Test this source live and preview first 3 parsed jobs"
+                      >
+                        <span>Test</span>
+                      </button>
                       <button
                         type="button"
                         onClick={() => runDiscoveryMutation.mutate([src._id])}
@@ -1516,7 +2149,33 @@ export function DiscoveryPage() {
                       Status: {src.lastRunStatus || 'idle'}
                     </span>
                     {src.lastRunMessage && <span>({src.lastRunMessage})</span>}
+                    {src.disabledReason && (
+                      <span className="text-rose-600 dark:text-rose-400">
+                        Auto-disabled: {src.disabledReason}
+                      </span>
+                    )}
                   </div>
+                  {sourceTestResults[src._id] && (
+                    <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5 text-xs dark:border-slate-800 dark:bg-slate-900/50">
+                      {sourceTestResults[src._id].ok ? (
+                        <div className="space-y-1">
+                          <p className="font-medium text-emerald-700 dark:text-emerald-300">
+                            Test OK ({sourceTestResults[src._id].parsedCount ?? 0} job(s) in{' '}
+                            {sourceTestResults[src._id].durationMs ?? 0} ms)
+                          </p>
+                          {(sourceTestResults[src._id].sampleJobs || []).map((sj, i) => (
+                            <p key={i} className="truncate text-slate-600 dark:text-slate-300">
+                              • {sj.company}: {sj.title} {sj.location ? `(${sj.location})` : ''}
+                            </p>
+                          ))}
+                        </div>
+                      ) : (
+                        <p className="text-rose-600 dark:text-rose-400">
+                          Test failed: {sourceTestResults[src._id].error || 'Unknown error'}
+                        </p>
+                      )}
+                    </div>
+                  )}
                 </div>
               ))
             )}
@@ -1524,7 +2183,13 @@ export function DiscoveryPage() {
         </div>
       )}
 
-      {/* TAB 3: SAFE SEARCH LINKS & QUICK PASTE */}
+      {/* TAB 4: SAVED SEARCHES */}
+      {activeTab === 'saved_searches' && <SavedSearchesPanel />}
+
+      {/* TAB 5: OBSERVABILITY & DEBUGGER */}
+      {activeTab === 'status' && <DiscoveryStatusPanel />}
+
+      {/* TAB 6: SAFE SEARCH LINKS & QUICK PASTE */}
       {activeTab === 'search' && (
         <div className="grid gap-6 lg:grid-cols-12">
           <div className="card space-y-4 p-5 lg:col-span-5">
@@ -1669,13 +2334,26 @@ export function DiscoveryPage() {
                 <label className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300">
                   Job URL (https://...)
                 </label>
-                <input
-                  type="url"
-                  value={pasteForm.link}
-                  onChange={(e) => setPasteForm((p) => ({ ...p, link: e.target.value }))}
-                  placeholder="https://..."
-                  className="input-field"
-                />
+                <div className="flex gap-2">
+                  <input
+                    type="url"
+                    value={pasteForm.link}
+                    onChange={(e) => setPasteForm((p) => ({ ...p, link: e.target.value }))}
+                    placeholder="https://..."
+                    className="input-field"
+                  />
+                  <button
+                    type="button"
+                    disabled={!pasteForm.link.trim() || captureUrlMutation.isPending}
+                    onClick={() =>
+                      captureUrlMutation.mutate({ url: pasteForm.link.trim(), saveToInbox: false })
+                    }
+                    className="btn-secondary shrink-0 px-3 py-1.5 text-xs"
+                  >
+                    <Sparkles className="h-3.5 w-3.5 text-brand-600" />
+                    <span>{captureUrlMutation.isPending ? 'Extracting...' : 'Extract & Score'}</span>
+                  </button>
+                </div>
               </div>
               <div>
                 <label className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300">
@@ -1739,7 +2417,50 @@ export function DiscoveryPage() {
               />
             </div>
 
-            <div className="flex justify-end">
+            {capturePreviewResult?.job && (
+              <div className="space-y-1.5 rounded-lg border border-brand-200 bg-brand-50/50 p-3 text-xs dark:border-brand-900/50 dark:bg-brand-950/20">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-semibold text-slate-900 dark:text-white">
+                    Extracted Match: {capturePreviewResult.job.matchScore ?? 0}% (
+                    {capturePreviewResult.job.verdict || 'Maybe'})
+                  </span>
+                  {capturePreviewResult.job.confidence === 'low' && (
+                    <span className="rounded bg-amber-100 px-2 py-0.5 text-[11px] text-amber-800 dark:bg-amber-950/50 dark:text-amber-300">
+                      Low confidence extraction
+                    </span>
+                  )}
+                </div>
+                {capturePreviewResult.hardFilter && !capturePreviewResult.hardFilter.passed && (
+                  <p className="text-rose-600 dark:text-rose-400">
+                    Hard filter notice: {capturePreviewResult.hardFilter.reasons?.join(', ')}
+                  </p>
+                )}
+              </div>
+            )}
+
+            <div className="flex flex-wrap justify-end gap-2">
+              <button
+                type="button"
+                disabled={
+                  captureUrlMutation.isPending ||
+                  (!pasteForm.link.trim() && !pasteForm.jdText.trim())
+                }
+                onClick={() =>
+                  captureUrlMutation.mutate({
+                    url: pasteForm.link.trim() || undefined,
+                    company: pasteForm.company.trim() || undefined,
+                    title: pasteForm.title.trim() || undefined,
+                    location: pasteForm.location.trim() || undefined,
+                    salaryRangeText: pasteForm.salaryRangeText.trim() || undefined,
+                    jdText: pasteForm.jdText.trim() || undefined,
+                    saveToInbox: true,
+                  })
+                }
+                className="btn-secondary"
+              >
+                <Radar className="h-4 w-4 text-brand-600" />
+                <span>Score &amp; Add to Inbox</span>
+              </button>
               <button
                 type="submit"
                 disabled={quickSaveMutation.isPending}

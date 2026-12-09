@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:tt="https://teamtailor.com/rss">
+  <channel>
+    <title>Acme Jobs</title>
+    <link>https://acme.teamtailor.com</link>
+    <item>
+      <title><![CDATA[Product Backend Engineer]]></title>
+      <link>https://acme.teamtailor.com/jobs/44123-product-backend-engineer</link>
+      <guid>44123</guid>
+      <pubDate>Mon, 07 Dec 2026 09:00:00 GMT</pubDate>
+      <tt:company>Acme Tech</tt:company>
+      <tt:location>Remote, Europe</tt:location>
+      <description><![CDATA[<p>Work on TypeScript, Node.js, PostgreSQL, and AWS services.</p>]]></description>
+    </item>
+  </channel>
+</rss>

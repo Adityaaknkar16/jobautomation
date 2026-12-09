@@ -216,3 +216,101 @@ export function verifyFileDownloadToken({
   if (sigBuf.length !== expBuf.length) return false;
   return crypto.timingSafeEqual(sigBuf, expBuf);
 }
+
+/**
+ * Encrypt plaintext into structured `{ v, iv, tag, ct }` AES-256-GCM envelope.
+ */
+export function encryptEnvelope(plaintext, dekBuffer, keyVersion = 'dek1') {
+  if (plaintext === undefined || plaintext === null || plaintext === '') {
+    return null;
+  }
+  if (!Buffer.isBuffer(dekBuffer) || dekBuffer.length !== 32) {
+    throw new Error('AES-256-GCM requires a 32-byte key Buffer.');
+  }
+  const iv = crypto.randomBytes(IV_LENGTH);
+  const cipher = crypto.createCipheriv(ALGORITHM, dekBuffer, iv);
+  const encrypted = Buffer.concat([cipher.update(Buffer.from(String(plaintext), 'utf8')), cipher.final()]);
+  return {
+    v: String(keyVersion || 'dek1'),
+    iv: iv.toString('base64'),
+    tag: cipher.getAuthTag().toString('base64'),
+    ct: encrypted.toString('base64'),
+  };
+}
+
+/**
+ * Decrypt a structured `{ v, iv, tag, ct }` envelope (or legacy `enc:v1:...` string).
+ */
+export function decryptEnvelope(envelope, dekBuffer) {
+  if (!envelope) return '';
+  if (typeof envelope === 'string') {
+    return decryptField(envelope, dekBuffer);
+  }
+  if (typeof envelope !== 'object' || !envelope.iv || !envelope.tag || !envelope.ct) {
+    return '';
+  }
+  if (!Buffer.isBuffer(dekBuffer) || dekBuffer.length !== 32) {
+    throw new Error('AES-256-GCM requires a 32-byte key Buffer.');
+  }
+  const decipher = crypto.createDecipheriv(
+    ALGORITHM,
+    dekBuffer,
+    Buffer.from(String(envelope.iv), 'base64')
+  );
+  decipher.setAuthTag(Buffer.from(String(envelope.tag), 'base64'));
+  return Buffer.concat([
+    decipher.update(Buffer.from(String(envelope.ct), 'base64')),
+    decipher.final(),
+  ]).toString('utf8');
+}
+
+export function encryptJsonEnvelope(obj, dekBuffer, keyVersion = 'dek1') {
+  if (obj === undefined || obj === null) return null;
+  return encryptEnvelope(JSON.stringify(obj), dekBuffer, keyVersion);
+}
+
+export function decryptJsonEnvelope(envelope, dekBuffer, fallback = null) {
+  if (!envelope) return fallback;
+  const raw = decryptEnvelope(envelope, dekBuffer);
+  return raw ? JSON.parse(raw) : fallback;
+}
+
+export function rotateEnvelopeCiphertext(envelope, oldDek, newDek, newKeyVersion = 'dek2') {
+  if (!envelope) return null;
+  const plain = decryptEnvelope(envelope, oldDek);
+  if (plain === '') return null;
+  return encryptEnvelope(plain, newDek, newKeyVersion);
+}
+
+/**
+ * Encrypt an exported user backup JSON payload with a user-chosen passphrase via scrypt + AES-256-GCM.
+ */
+export function encryptArchiveWithPassphrase(plainObject, passphrase) {
+  if (!passphrase || String(passphrase).length < 8) {
+    throw new Error('Archive passphrase must be at least 8 characters long.');
+  }
+  const salt = crypto.randomBytes(16);
+  const derivedKey = crypto.scryptSync(String(passphrase), salt, 32, { N: 16384, r: 8, p: 1 });
+  const envPayload = encryptEnvelope(JSON.stringify(plainObject), derivedKey, 'backup-v1');
+  return {
+    format: 'jobpilot-encrypted-archive',
+    version: 1,
+    kdf: 'scrypt',
+    salt: salt.toString('base64'),
+    ...envPayload,
+    createdAt: new Date().toISOString(),
+  };
+}
+
+/**
+ * Decrypt a passphrase-protected archive exported by `encryptArchiveWithPassphrase`.
+ */
+export function decryptArchiveWithPassphrase(archiveObj, passphrase) {
+  if (!archiveObj || archiveObj.format !== 'jobpilot-encrypted-archive') {
+    throw new Error('Invalid JobPilot archive format.');
+  }
+  const salt = Buffer.from(String(archiveObj.salt || ''), 'base64');
+  const derivedKey = crypto.scryptSync(String(passphrase), salt, 32, { N: 16384, r: 8, p: 1 });
+  const jsonText = decryptEnvelope(archiveObj, derivedKey);
+  return JSON.parse(jsonText);
+}

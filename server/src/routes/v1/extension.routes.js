@@ -29,6 +29,10 @@ import {
   findDuplicateJobs,
 } from '../../services/duplicateDetector.js';
 import { compareResumeToJd } from '../../services/resumeTailor.js';
+import { normalizeRawJob } from '../../services/discovery/normalizer.js';
+import { scoreJobAgainstRoleProfile } from '../../services/discovery/matchingEngine.js';
+import { getOrGenerateRoleProfile } from '../../services/discovery/roleProfileService.js';
+import { createOrLinkManualJob } from '../../services/storage/userJobRepository.js';
 import { analyzeJobQualityFlags } from '../../services/jobQualityFlags.js';
 import { evaluateShouldIApply } from '../../services/applyVerdict.js';
 import { createPostingSnapshot } from '../../services/postingSnapshot.js';
@@ -247,11 +251,12 @@ router.post(
   requireExtensionAuth('read:profile'),
   validate({ body: analyzeJobSchema }),
   asyncHandler(async (req, res) => {
-    const [existingDocs, profileDoc, masterDoc, dealbreakers] = await Promise.all([
+    const [existingDocs, profileDoc, masterDoc, dealbreakers, roleProfile] = await Promise.all([
       Job.find({ userId: req.user.id }).lean(),
       Profile.findOne({ userId: req.user.id }).lean(),
       Resume.findOne({ userId: req.user.id, isMaster: true }).lean(),
       DealbreakerConfig.findOne({ userId: req.user.id }).lean(),
+      getOrGenerateRoleProfile({ userId: req.user.id, userDek: req.userDek, useAiSynonyms: false }),
     ]);
 
     const existingJobs = existingDocs.map((d) => decryptJobDoc(d, req.userDek));
@@ -264,6 +269,23 @@ router.post(
       title: req.body.title,
       link: req.body.url,
       jdText: req.body.jdText,
+    });
+
+    const normalized = normalizeRawJob({
+      company: req.body.company,
+      title: req.body.title,
+      location: req.body.location,
+      salaryRangeText: req.body.salaryRangeText,
+      descriptionText: req.body.jdText,
+      applyUrl: req.body.url,
+      postedAt: req.body.postedDate || null,
+      platform: 'extension',
+    });
+
+    const scored = scoreJobAgainstRoleProfile({
+      job: normalized,
+      roleProfile,
+      masterResumeText: masterResume?.rawText || '',
     });
 
     const match = compareResumeToJd({
@@ -287,7 +309,7 @@ router.post(
         salaryRangeText: req.body.salaryRangeText,
         jdText: req.body.jdText,
         postedDate: req.body.postedDate || null,
-        matchScore: match.matchScore,
+        matchScore: scored.matchScore,
       },
       profile,
       masterResumeText: masterResume?.rawText || '',
@@ -298,7 +320,12 @@ router.post(
     return sendSuccess(res, {
       duplicateDetected: duplicateMatches.length > 0,
       duplicateMatches,
-      matchScore: match.matchScore,
+      matchScore: scored.matchScore,
+      scoreBreakdown: scored.scoreBreakdown,
+      whyMatched: scored.whyMatched,
+      whatsMissing: scored.whatsMissing,
+      normalizedTitle: normalized.normalizedTitle,
+      seniority: normalized.seniority,
       matchedKeywords: match.matchedKeywords || [],
       missingKeywords: match.missingKeywords || [],
       verdict: verdictRes.verdict,
@@ -335,17 +362,25 @@ router.post(
       }
     }
 
-    const [profileDoc, masterDoc] = await Promise.all([
-      Profile.findOne({ userId: req.user.id }).lean(),
+    const [masterDoc, roleProfile] = await Promise.all([
       Resume.findOne({ userId: req.user.id, isMaster: true }).lean(),
+      getOrGenerateRoleProfile({ userId: req.user.id, userDek: req.userDek, useAiSynonyms: false }),
     ]);
-    const profile = decryptProfileDoc(profileDoc, req.userDek) || {};
     const masterResume = decryptResumeDoc(masterDoc, req.userDek);
-
-    const match = compareResumeToJd({
-      resumeText: masterResume?.rawText || '',
-      profileSkills: profile.skills || [],
-      jdText: `${req.body.title}\n${req.body.jdText}`,
+    const normalized = normalizeRawJob({
+      company: req.body.company,
+      title: req.body.title,
+      location: req.body.location,
+      salaryRangeText: req.body.salaryRangeText,
+      descriptionText: req.body.jdText,
+      applyUrl: req.body.link,
+      postedAt: req.body.postedDate || null,
+      platform: req.body.source || 'Chrome Extension',
+    });
+    const scored = scoreJobAgainstRoleProfile({
+      job: normalized,
+      roleProfile,
+      masterResumeText: masterResume?.rawText || '',
     });
 
     const encrypted = encryptJobFields(
@@ -364,7 +399,7 @@ router.post(
       title: req.body.title,
       source: req.body.source || 'Chrome Extension',
       status: 'Saved',
-      matchScore: match.matchScore,
+      matchScore: scored.matchScore,
       postedDate: req.body.postedDate || null,
       salaryRangeText: req.body.salaryRangeText || '',
       canonicalUrlHash: computeCanonicalUrlHash(req.body.link),
@@ -398,6 +433,26 @@ router.post(
       trigger: 'extension',
       dek: req.userDek,
     });
+
+    // Link/save into separated `user_jobs` & encrypted `manual_jobs` when DB is active or stubbed
+    if (mongoose.connection?.readyState === 1) {
+      await createOrLinkManualJob({
+        userId: req.user.id,
+        userDek: req.userDek,
+        input: {
+          title: req.body.title,
+          company: req.body.company,
+          link: req.body.link,
+          location: req.body.location,
+          salaryRangeText: req.body.salaryRangeText,
+          jdText: req.body.jdText,
+          source: req.body.source || 'Chrome Extension',
+          postedDate: req.body.postedDate || null,
+          status: 'saved',
+        },
+        matchScore: scored.matchScore,
+      }).catch(() => {});
+    }
 
     return sendSuccess(res, { job: decryptJobDoc(job.toObject(), req.userDek) }, 201);
   })

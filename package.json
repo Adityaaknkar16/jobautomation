@@ -13,6 +13,14 @@
     "test:client": "npm --prefix client test",
     "test": "npm --prefix server test",
     "seed": "npm --prefix server run seed",
+    "prune": "npm --prefix server run prune",
+    "integrity": "npm --prefix server run integrity",
+    "migrate:up": "npm --prefix server run migrate:up",
+    "migrate:down": "npm --prefix server run migrate:down",
+    "migrate:status": "npm --prefix server run migrate:status",
+    "backup:export": "npm --prefix server run backup:export",
+    "backup:restore-test": "npm --prefix server run backup:restore-test",
+    "rotate:keys": "npm --prefix server run rotate:keys",
     "db:up": "docker compose up -d mongodb",
     "db:down": "docker compose down"
   }

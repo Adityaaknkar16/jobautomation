@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useSearchParams } from 'react-router-dom';
 import {
@@ -82,14 +82,15 @@ export function TrackerPage() {
   const allResumes = resumesData?.resumes || [];
 
   // Support deep linking ?job=<id> from Dashboard follow-ups
+  const deepLinkHandled = useRef(null);
   useEffect(() => {
     const deepJobId = searchParams.get('job');
-    if (deepJobId && jobs.length > 0) {
-      const target = jobs.find((j) => j._id === deepJobId);
-      if (target) {
-        openEditModal(target);
-        setSearchParams({}, { replace: true });
-      }
+    if (!deepJobId || deepLinkHandled.current === deepJobId) return;
+    const target = jobs.find((j) => j._id === deepJobId);
+    if (target) {
+      deepLinkHandled.current = deepJobId;
+      openEditModal(target);
+      setSearchParams({}, { replace: true });
     }
   }, [searchParams, jobs]);
 

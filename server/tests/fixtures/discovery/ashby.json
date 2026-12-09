@@ -1,0 +1,22 @@
+{
+  "apiVersion": "1",
+  "jobs": [
+    {
+      "id": "ashby-role-88",
+      "organizationName": "Linear",
+      "title": "Full Stack Engineer (TypeScript & React)",
+      "jobUrl": "https://jobs.ashbyhq.com/linear/ashby-role-88",
+      "applyUrl": "https://jobs.ashbyhq.com/linear/ashby-role-88/application",
+      "location": "Remote",
+      "isRemote": true,
+      "workplaceType": "Remote",
+      "employmentType": "FullTime",
+      "publishedAt": "2026-12-06T12:00:00.000Z",
+      "compensation": {
+        "compensationTierSummary": "$140K - $180K USD"
+      },
+      "descriptionPlain": "Build realtime web experiences in TypeScript, React, Node.js, and GraphQL. Remote anywhere.",
+      "descriptionHtml": "<p>Build realtime web experiences in TypeScript, React, Node.js, and GraphQL. Remote anywhere.</p>"
+    }
+  ]
+}

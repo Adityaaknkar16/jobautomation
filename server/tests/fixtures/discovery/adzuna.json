@@ -1,0 +1,24 @@
+{
+  "count": 1,
+  "results": [
+    {
+      "id": "4928172635",
+      "title": "Java Backend Developer",
+      "description": "Building high-throughput microservices in Java, Spring Boot, Kafka, and PostgreSQL in Bengaluru.",
+      "created": "2026-12-07T06:45:00Z",
+      "redirect_url": "https://www.adzuna.in/land/ad/4928172635?se=xyz",
+      "salary_min": 1800000,
+      "salary_max": 2800000,
+      "salary_is_predicted": 0,
+      "contract_type": "permanent",
+      "contract_time": "full_time",
+      "company": {
+        "display_name": "FinScale India"
+      },
+      "location": {
+        "area": ["India", "Karnataka", "Bengaluru"],
+        "display_name": "Bengaluru, Karnataka"
+      }
+    }
+  ]
+}

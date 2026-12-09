@@ -5,9 +5,14 @@ const KNOWN_TECH_TERMS = [
   'javascript',
   'typescript',
   'react',
+  'react.js',
   'next.js',
+  'react native',
+  'redux',
+  'redux toolkit',
   'node.js',
   'express',
+  'express.js',
   'mongodb',
   'mongoose',
   'postgresql',
@@ -15,39 +20,71 @@ const KNOWN_TECH_TERMS = [
   'sql',
   'nosql',
   'redis',
+  'qdrant',
   'docker',
   'kubernetes',
   'aws',
   'gcp',
   'azure',
+  'vercel',
   'python',
   'django',
   'fastapi',
   'flask',
   'java',
+  'spring',
   'spring boot',
+  'c#',
+  '.net',
+  'asp.net',
+  'php',
+  'laravel',
+  'ruby',
+  'rails',
+  'swift',
+  'kotlin',
+  'flutter',
+  'dart',
   'go',
   'golang',
   'rust',
+  'scala',
   'c++',
   'graphql',
   'rest api',
+  'rest apis',
   'microservices',
+  'socket.io',
+  'webrtc',
   'tailwind css',
+  'vue.js',
+  'angular',
+  'svelte',
+  'vite',
   'html',
   'css',
   'git',
+  'github',
+  'postman',
   'ci/cd',
   'github actions',
   'jest',
   'vitest',
   'playwright',
   'cypress',
+  'selenium',
   'linux',
+  'bash',
+  'nginx',
   'terraform',
+  'ansible',
+  'prometheus',
+  'grafana',
   'kafka',
   'rabbitmq',
   'elasticsearch',
+  'snowflake',
+  'dbt',
   'pandas',
   'numpy',
   'pytorch',
@@ -55,6 +92,19 @@ const KNOWN_TECH_TERMS = [
   'scikit-learn',
   'spark',
   'airflow',
+  'power bi',
+  'tableau',
+  'excel',
+  'llm',
+  'nlp',
+  'rag',
+  'langchain',
+  'opencv',
+  'hugging face',
+  'figma',
+  'ui/ux',
+  'jira',
+  'solidity',
   'system design',
   'distributed systems',
   'agile',
@@ -113,17 +163,64 @@ const STOP_WORDS = new Set([
   'we',
 ]);
 
+const SKILL_ALIAS_GROUPS = [
+  ['react', 'react.js', 'reactjs'],
+  ['node', 'node.js', 'nodejs'],
+  ['express', 'express.js', 'expressjs'],
+  ['next.js', 'nextjs'],
+  ['vue', 'vue.js', 'vuejs'],
+  ['tailwind css', 'tailwindcss', 'tailwind'],
+  ['redux', 'redux toolkit'],
+  ['html', 'html5'],
+  ['css', 'css3'],
+  ['rest api', 'rest apis', 'restful', 'restful api'],
+  ['postgresql', 'postgres'],
+  ['mongodb', 'mongo'],
+  ['kubernetes', 'k8s'],
+  ['ci/cd', 'cicd'],
+  ['go', 'golang'],
+  ['.net', 'dotnet', 'asp.net'],
+  ['c#', 'c sharp'],
+  ['scikit-learn', 'sklearn'],
+  ['aws', 'amazon web services'],
+  ['gcp', 'google cloud', 'google cloud platform'],
+  ['azure', 'microsoft azure'],
+  ['agile/scrum', 'agile', 'scrum'],
+  ['ui/ux', 'ui ux', 'user interface', 'user experience'],
+];
+
+const SKILL_ALIAS_MAP = new Map();
+for (const group of SKILL_ALIAS_GROUPS) {
+  for (const variant of group) {
+    SKILL_ALIAS_MAP.set(variant, group);
+  }
+}
+
+export function getSkillVariants(term = '') {
+  const lower = String(term || '').trim().toLowerCase();
+  if (!lower) return [];
+  return SKILL_ALIAS_MAP.get(lower) || [lower];
+}
+
 function escapeRegex(str) {
   return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-function containsTerm(haystackLower, termLower) {
-  if (!haystackLower || !termLower) return false;
-  if (/[^a-z0-9]/.test(termLower)) {
-    return haystackLower.includes(termLower);
-  }
-  const re = new RegExp(`\\b${escapeRegex(termLower)}\\b`, 'i');
-  return re.test(haystackLower);
+export function containsTerm(haystackLower, termLower) {
+  const hay = String(haystackLower || '').toLowerCase();
+  const term = String(termLower || '').trim().toLowerCase();
+  if (!hay || !term) return false;
+  const escaped = escapeRegex(term);
+  const startBoundary = /^[a-z0-9]/i.test(term) ? '(?<![a-z0-9])' : '';
+  const endBoundary = /[a-z0-9]$/i.test(term) ? '(?![a-z0-9])' : '';
+  const re = new RegExp(`${startBoundary}${escaped}${endBoundary}`, 'i');
+  return re.test(hay);
+}
+
+export function containsTermWithAliases(haystackLower, termLower) {
+  const hay = String(haystackLower || '').toLowerCase();
+  if (!hay || !termLower) return false;
+  return getSkillVariants(termLower).some((variant) => containsTerm(hay, variant));
 }
 
 /**
@@ -186,18 +283,18 @@ export function compareResumeToJd({
   const supportedMissingKeywords = [];
 
   for (const kw of keywords) {
-    if (containsTerm(resumeLower, kw)) {
+    if (containsTermWithAliases(resumeLower, kw)) {
       matchedKeywords.push(kw);
     } else {
       missingKeywords.push(kw);
-      if (containsTerm(supportHaystack, kw)) {
+      if (containsTermWithAliases(supportHaystack, kw)) {
         supportedMissingKeywords.push(kw);
       }
     }
   }
 
   const score =
-    keywords.length > 0 ? Math.round((matchedKeywords.length / keywords.length) * 100) : 50;
+    keywords.length > 0 ? Math.round((matchedKeywords.length / keywords.length) * 100) : 0;
 
   return {
     matchScore: score,

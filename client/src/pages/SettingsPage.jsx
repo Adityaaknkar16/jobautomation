@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Key, Save, Sliders, Trash2 } from 'lucide-react';
+import { AlertTriangle, Database, Download, Key, RefreshCw, Save, Sliders, Trash2 } from 'lucide-react';
 import { api } from '../lib/api.js';
 
 export function SettingsPage() {
@@ -21,6 +21,55 @@ export function SettingsPage() {
     weights: { skills: 40, experience: 20, salary: 15, location: 15, quality: 10 },
   });
   const [msg, setMsg] = useState({ type: '', text: '' });
+  const [backupPassphrase, setBackupPassphrase] = useState('');
+
+  const { data: storageData, refetch: refetchStorage } = useQuery({
+    queryKey: ['account', 'storage'],
+    queryFn: () => api.get('/account/storage'),
+  });
+
+  const pruneMutation = useMutation({
+    mutationFn: () => api.post('/account/storage/prune', {}),
+    onSuccess: (res) => {
+      refetchStorage();
+      const p = res.pruned || {};
+      setMsg({
+        type: 'success',
+        text: `Pruned ${p.deletedClosedJobs ?? 0} expired closed job(s), ${p.droppedClosedEmbeddings ?? 0} closed embedding(s), and ${p.prunedOldDismissedUserJobs ?? 0} old dismissed record(s).`,
+      });
+    },
+    onError: (err) => setMsg({ type: 'error', text: err.message }),
+  });
+
+  const rotateKeyMutation = useMutation({
+    mutationFn: () => api.post('/account/rotate-key', {}),
+    onSuccess: (res) => {
+      setMsg({
+        type: 'success',
+        text: `Encryption key rotated smoothly (master key version ${res.dataKeyVersion}).`,
+      });
+    },
+    onError: (err) => setMsg({ type: 'error', text: err.message }),
+  });
+
+  const handleEncryptedBackup = async (e) => {
+    e.preventDefault();
+    setMsg({ type: '', text: '' });
+    try {
+      const archive = await api.post('/account/export-encrypted', { passphrase: backupPassphrase });
+      const blob = new Blob([JSON.stringify(archive, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'jobpilot-encrypted-backup.json';
+      a.click();
+      URL.revokeObjectURL(url);
+      setBackupPassphrase('');
+      setMsg({ type: 'success', text: 'Encrypted backup downloaded cleanly.' });
+    } catch (err) {
+      setMsg({ type: 'error', text: err.message || 'Could not export encrypted archive.' });
+    }
+  };
 
   const { data: keysData } = useQuery({
     queryKey: ['ai', 'keys'],
@@ -369,6 +418,120 @@ export function SettingsPage() {
           </div>
         </div>
       </form>
+
+      {/* Storage & Retention Dashboard */}
+      <div className="card space-y-5 p-6">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-4 dark:border-slate-800">
+          <div>
+            <h2 className="flex items-center gap-2 text-base font-semibold text-slate-900 dark:text-white">
+              <Database className="h-4 w-4 text-brand-600" />
+              <span>MongoDB Storage, Retention &amp; Security Dashboard</span>
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Inspect shared `jobs` and per-user `user_jobs` storage usage, prune expired postings, and back up or rotate encryption keys.
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => pruneMutation.mutate()}
+              disabled={pruneMutation.isPending}
+              className="btn-secondary text-xs"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              <span>{pruneMutation.isPending ? 'Pruning...' : 'Run Retention Prune'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => rotateKeyMutation.mutate()}
+              disabled={rotateKeyMutation.isPending}
+              className="btn-secondary text-xs"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${rotateKeyMutation.isPending ? 'animate-spin' : ''}`} />
+              <span>Rotate Encryption Key</span>
+            </button>
+          </div>
+        </div>
+
+        {storageData?.warning70Pct && (
+          <div className="flex items-center gap-2 rounded-lg border border-amber-300 bg-amber-50 px-4 py-2.5 text-xs text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200">
+            <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />
+            <span>
+              Storage capacity warning: using {storageData.usedMb} MB ({storageData.usagePct}%) of{' '}
+              {storageData.atlasLimitMb} MB Atlas limit. Run Retention Prune to free closed-job and old-dismissed storage.
+            </span>
+          </div>
+        )}
+
+        {storageData && (
+          <div className="space-y-4">
+            <div className="grid gap-3 sm:grid-cols-3 text-xs">
+              <div className="rounded-lg border border-slate-200 p-3 dark:border-slate-800">
+                <p className="text-slate-500">Cluster Usage</p>
+                <p className="mt-0.5 text-base font-bold text-slate-900 dark:text-white">
+                  {storageData.usedMb} MB / {storageData.atlasLimitMb} MB ({storageData.usagePct}%)
+                </p>
+              </div>
+              <div className="rounded-lg border border-slate-200 p-3 dark:border-slate-800">
+                <p className="text-slate-500">Biggest Contributor</p>
+                <p className="mt-0.5 text-base font-bold text-slate-900 dark:text-white">
+                  {storageData.biggestContributors?.[0]?.collection || 'jobs'} (
+                  {storageData.biggestContributors?.[0]?.sizeMb ?? 0} MB)
+                </p>
+              </div>
+              <div className="rounded-lg border border-slate-200 p-3 dark:border-slate-800">
+                <p className="text-slate-500">Retention Schedule</p>
+                <p className="mt-0.5 text-sm font-medium text-slate-700 dark:text-slate-300">
+                  30d closed unsaved · 14d dismissed · 30d runs
+                </p>
+              </div>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead>
+                  <tr className="border-b border-slate-200 text-slate-500 dark:border-slate-800">
+                    <th className="py-1.5 pr-3 font-medium">Collection</th>
+                    <th className="py-1.5 pr-3 font-medium">Documents</th>
+                    <th className="py-1.5 pr-3 font-medium">Storage + Index</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                  {(storageData.collections || []).map((c) => (
+                    <tr key={c.collection}>
+                      <td className="py-1.5 pr-3 font-mono text-slate-800 dark:text-slate-200">
+                        {c.collection}
+                      </td>
+                      <td className="py-1.5 pr-3 text-slate-600 dark:text-slate-400">
+                        {c.documents.toLocaleString()}
+                      </td>
+                      <td className="py-1.5 pr-3 text-slate-600 dark:text-slate-400">
+                        {c.sizeMb} MB
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
+        <form onSubmit={handleEncryptedBackup} className="flex flex-wrap items-center gap-2 border-t border-slate-200 pt-4 dark:border-slate-800">
+          <input
+            type="password"
+            minLength={8}
+            required
+            value={backupPassphrase}
+            onChange={(e) => setBackupPassphrase(e.target.value)}
+            placeholder="Passphrase (min 8 chars) for encrypted archive..."
+            className="input-field max-w-xs text-xs"
+          />
+          <button type="submit" className="btn-primary text-xs">
+            <Download className="h-3.5 w-3.5" />
+            <span>Download Passphrase-Encrypted Backup</span>
+          </button>
+        </form>
+      </div>
     </div>
   );
 }

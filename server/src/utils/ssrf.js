@@ -52,6 +52,35 @@ export function isBlockedIPAddress(rawIp) {
   return true;
 }
 
+export const FORBIDDEN_SCRAPE_DOMAINS = [
+  'linkedin.com',
+  'naukri.com',
+  'indeed.com',
+  'glassdoor.com',
+  'glassdoor.co.in',
+  'twitter.com',
+  'x.com',
+  'wellfound.com',
+  'angel.co',
+  'instahyre.com',
+];
+
+export function isForbiddenJobHost(hostnameOrUrl = '') {
+  let hostname = String(hostnameOrUrl || '').trim().toLowerCase();
+  if (hostname.includes('://')) {
+    try {
+      hostname = new URL(hostname).hostname.toLowerCase();
+    } catch {
+      return false;
+    }
+  }
+  hostname = hostname.replace(/^\[|\]$/g, '');
+  if (!hostname) return false;
+  return FORBIDDEN_SCRAPE_DOMAINS.some(
+    (domain) => hostname === domain || hostname.endsWith(`.${domain}`)
+  );
+}
+
 function hostMatchesAllowList(hostname, allowedHosts) {
   const host = hostname.toLowerCase();
   return allowedHosts.some((entry) => {
@@ -72,8 +101,15 @@ function hostMatchesAllowList(hostname, allowedHosts) {
  */
 export async function validateOutboundUrl(
   urlString,
-  { allowedHosts = [], allowHttp = false, dnsLookup = dns.lookup } = {}
+  {
+    allowedHosts = [],
+    allowHttp = false,
+    allowForbiddenDomains = false,
+    dnsLookup = dns.lookup,
+    dnsLookupImpl = null,
+  } = {}
 ) {
+  const effectiveLookup = dnsLookupImpl || dnsLookup;
   let parsed;
   try {
     parsed = new URL(urlString);
@@ -99,6 +135,13 @@ export async function validateOutboundUrl(
     throw ApiError.forbidden('Private or loopback IP address blocked.', 'SSRF_PRIVATE_IP_BLOCKED');
   }
 
+  if (!allowForbiddenDomains && isForbiddenJobHost(hostname)) {
+    throw ApiError.forbidden(
+      `Automated scraping of "${hostname}" is not permitted by JobPilot policy. Use search links or paste the JD manually.`,
+      'FORBIDDEN_SOURCE_DOMAIN'
+    );
+  }
+
   if (allowedHosts.length > 0 && !hostMatchesAllowList(hostname, allowedHosts)) {
     throw ApiError.forbidden(
       `Host "${hostname}" is not in the source allow-list.`,
@@ -110,7 +153,7 @@ export async function validateOutboundUrl(
   if (!net.isIP(hostname)) {
     let records;
     try {
-      records = await dnsLookup(hostname, { all: true });
+      records = await effectiveLookup(hostname, { all: true });
     } catch {
       throw ApiError.badRequest(`DNS lookup failed for ${hostname}.`, undefined, 'DNS_LOOKUP_FAILED');
     }
@@ -138,22 +181,29 @@ export async function safeFetch(
   {
     allowedHosts = [],
     timeoutMs = 10000,
-    maxBytes = 2 * 1024 * 1024,
+    maxBytes = 3 * 1024 * 1024,
     maxRedirects = 0,
     headers = {},
     method = 'GET',
     body = undefined,
     dnsLookup = dns.lookup,
+    dnsLookupImpl = null,
+    fetchImpl = null,
   } = {}
 ) {
+  const effectiveLookup = dnsLookupImpl || dnsLookup;
+  const effectiveFetch = fetchImpl || fetch;
   let currentUrl = urlString;
   let currentHeaders = { ...headers };
   let response = null;
 
   for (let hop = 0; hop <= maxRedirects; hop += 1) {
-    const parsedCurrent = await validateOutboundUrl(currentUrl, { allowedHosts, dnsLookup });
+    const parsedCurrent = await validateOutboundUrl(currentUrl, {
+      allowedHosts,
+      dnsLookup: effectiveLookup,
+    });
 
-    response = await fetch(currentUrl, {
+    response = await effectiveFetch(currentUrl, {
       method,
       headers: currentHeaders,
       body,
@@ -165,10 +215,13 @@ export async function safeFetch(
       const location = response.headers.get('location');
       await response.body?.cancel?.().catch?.(() => {});
       if (!location || hop >= maxRedirects) {
-        throw ApiError.forbidden('Redirects are disabled on protected outbound fetches.', 'SSRF_REDIRECT_BLOCKED');
+        throw ApiError.forbidden('Too many redirects on protected outbound fetch.', 'SSRF_REDIRECT_BLOCKED');
       }
       const nextUrl = new URL(location, currentUrl).toString();
-      const parsedNext = await validateOutboundUrl(nextUrl, { allowedHosts, dnsLookup });
+      const parsedNext = await validateOutboundUrl(nextUrl, {
+        allowedHosts,
+        dnsLookup: effectiveLookup,
+      });
       if (parsedNext.hostname !== parsedCurrent.hostname) {
         delete currentHeaders.Authorization;
         delete currentHeaders.authorization;

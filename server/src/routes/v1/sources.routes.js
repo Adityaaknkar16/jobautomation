@@ -9,21 +9,30 @@ import { ApiError } from '../../utils/apiError.js';
 import { asyncHandler, sendSuccess } from '../../utils/apiResponse.js';
 import {
   buildJobBoardSearchLinks,
-  normalizeCompanySlug,
   syncMissingStarterSources,
 } from '../../services/jobDiscovery.js';
+import {
+  normalizeCompanySlug,
+  testDiscoverySource,
+} from '../../services/discovery/adapters.js';
+import {
+  discoverCompanyBoardsViaSearch,
+  resolveSourceInput,
+} from '../../services/discovery/companyDiscovery.js';
+import { getOrGenerateRoleProfile } from '../../services/discovery/roleProfileService.js';
 
 const router = express.Router();
 router.use(requireAuth);
 
 const sourceBodySchema = z.object({
-  name: z.string().trim().min(1, 'Source name is required').max(120),
-  platform: z.enum(SOURCE_PLATFORMS),
-  companyIdentifier: z.string().trim().max(120).optional().default(''),
+  name: z.string().trim().max(120).optional().default(''),
+  platform: z.union([z.literal('auto'), z.enum(SOURCE_PLATFORMS)]).default('auto'),
+  companyIdentifier: z.string().trim().max(400).optional().default(''),
   keywords: z.array(z.string().trim().min(1).max(80)).max(30).optional().default([]),
   locations: z.array(z.string().trim().min(1).max(80)).max(20).optional().default([]),
   schedule: z.enum(['manual', 'hourly', 'every_6h', 'daily']).optional().default('daily'),
   enabled: z.boolean().optional().default(true),
+  captureRawPayloads: z.boolean().optional().default(false),
 });
 
 const sourcePatchSchema = z.object({
@@ -34,6 +43,7 @@ const sourcePatchSchema = z.object({
   locations: z.array(z.string().trim().min(1).max(80)).max(20).optional(),
   schedule: z.enum(['manual', 'hourly', 'every_6h', 'daily']).optional(),
   enabled: z.boolean().optional(),
+  captureRawPayloads: z.boolean().optional(),
 });
 
 const idParamSchema = z.object({
@@ -72,21 +82,79 @@ router.post(
 );
 
 router.post(
+  '/discover-companies',
+  asyncHandler(async (req, res) => {
+    const roleProfile = await getOrGenerateRoleProfile({
+      userId: req.user.id,
+      userDek: req.userDek,
+      useAiSynonyms: false,
+    });
+    const titles =
+      Array.isArray(req.body?.titles) && req.body.titles.length > 0
+        ? req.body.titles
+        : (roleProfile.targetTitles || []).map((t) => t.title);
+    const locations =
+      Array.isArray(req.body?.locations) && req.body.locations.length > 0
+        ? req.body.locations
+        : roleProfile.locations || ['India'];
+
+    const discovery = await discoverCompanyBoardsViaSearch({
+      userId: req.user.id,
+      targetTitles: titles.length > 0 ? titles : ['Software Engineer'],
+      locations,
+    });
+    const sources = await Source.find({ userId: req.user.id }).sort({ updatedAt: -1 }).lean();
+    return sendSuccess(res, { ...discovery, sources });
+  })
+);
+
+router.post(
+  '/:id/test',
+  validate({ params: idParamSchema }),
+  asyncHandler(async (req, res) => {
+    const source = await Source.findOne({ _id: req.params.id, userId: req.user.id }).lean();
+    if (!source) throw ApiError.notFound('Source not found.');
+    const result = await testDiscoverySource(source, {
+      userId: req.user.id,
+      userDek: req.userDek,
+    });
+    return sendSuccess(res, result);
+  })
+);
+
+router.post(
   '/',
   validate({ body: sourceBodySchema }),
   asyncHandler(async (req, res) => {
-    const cleanedSlug = normalizeCompanySlug(req.body.companyIdentifier || '');
-    const needsSlug = ['greenhouse', 'lever', 'ashby', 'workable'].includes(req.body.platform);
+    const resolved = await resolveSourceInput({
+      name: req.body.name,
+      platform: req.body.platform === 'auto' ? '' : req.body.platform,
+      companyIdentifier: req.body.companyIdentifier || '',
+    });
+    const cleanedSlug = resolved.companyIdentifier;
+    const needsSlug = [
+      'greenhouse',
+      'lever',
+      'ashby',
+      'workable',
+      'smartrecruiters',
+      'recruitee',
+      'teamtailor',
+      'personio',
+    ].includes(resolved.platform);
     if (needsSlug && !cleanedSlug) {
       throw ApiError.badRequest(
-        `Company board identifier / slug is required for ${req.body.platform}.`
+        `Company board identifier, slug, or career URL is required for ${resolved.platform}.`
       );
     }
 
     const source = await Source.create({
       userId: req.user.id,
       ...req.body,
+      name: resolved.name,
+      platform: resolved.platform,
       companyIdentifier: cleanedSlug,
+      origin: 'manual',
     });
     return sendSuccess(res, { source }, 201);
   })
@@ -98,7 +166,12 @@ router.patch(
   asyncHandler(async (req, res) => {
     const updates = { ...req.body };
     if (updates.companyIdentifier !== undefined) {
-      updates.companyIdentifier = normalizeCompanySlug(updates.companyIdentifier || '');
+      updates.companyIdentifier = normalizeCompanySlug(updates.companyIdentifier || '', updates.platform);
+    }
+    if (updates.enabled === true) {
+      updates.consecutiveFailures = 0;
+      updates.disabledReason = '';
+      if (!updates.lastRunStatus) updates.lastRunStatus = 'idle';
     }
 
     const updated =

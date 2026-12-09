@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <url>
+    <loc>https://acme.example.com/about</loc>
+    <lastmod>2026-12-01</lastmod>
+  </url>
+  <url>
+    <loc>https://acme.example.com/careers/backend-engineer-pune</loc>
+    <lastmod>2026-12-07T05:00:00Z</lastmod>
+  </url>
+  <url>
+    <loc>https://acme.example.com/jobs/java-developer</loc>
+    <lastmod>2026-12-06</lastmod>
+  </url>
+</urlset>

@@ -1,0 +1,23 @@
+[
+  {
+    "id": "lever-posting-101",
+    "text": "SDE-1 Backend Engineer",
+    "hostedUrl": "https://jobs.lever.co/acme/lever-posting-101",
+    "applyUrl": "https://jobs.lever.co/acme/lever-posting-101/apply",
+    "createdAt": 1796600000000,
+    "workplaceType": "hybrid",
+    "categories": {
+      "location": "Pune, India",
+      "commitment": "Full-time",
+      "team": "Platform Engineering"
+    },
+    "salaryRange": {
+      "min": 1800000,
+      "max": 2600000,
+      "currency": "INR",
+      "interval": "per-year-salary"
+    },
+    "descriptionPlain": "Join our backend engineering team working with Java, Spring Boot, Kafka, MongoDB, and Kubernetes. Experience: 1-3 years.",
+    "description": "<p>Join our backend engineering team working with Java, Spring Boot, Kafka, MongoDB, and Kubernetes. Experience: 1-3 years.</p>"
+  }
+]

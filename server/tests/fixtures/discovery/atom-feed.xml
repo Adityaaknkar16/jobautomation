@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <title>Apex Cloud Engineering Feed</title>
+  <entry>
+    <id>https://apexcloud.example.com/jobs/backend-node</id>
+    <title>Senior Backend Developer (Node.js)</title>
+    <link href="https://apexcloud.example.com/jobs/backend-node" />
+    <published>2026-12-07T07:00:00Z</published>
+    <author><name>Apex Cloud</name></author>
+    <summary>Scale distributed systems using Node.js, TypeScript, Redis, and AWS.</summary>
+  </entry>
+</feed>

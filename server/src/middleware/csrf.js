@@ -33,15 +33,17 @@ export function requireCsrfForCookies(req, _res, next) {
     return next();
   }
 
-  // Requests authenticating with a Bearer API token (e.g. Chrome extension) do not rely on cookies
   const authHeader = req.get('authorization') || '';
-  if (authHeader.startsWith('Bearer ')) {
-    return next();
-  }
-
   const hasAuthCookie = Boolean(
     req.cookies?.[env.accessCookieName] || req.cookies?.[env.refreshCookieName]
   );
+
+  if (authHeader.startsWith('Bearer ') && hasAuthCookie) {
+    return next(ApiError.forbidden('Ambiguous credentials.', 'CSRF_BEARER_WITH_COOKIE'));
+  }
+  if (authHeader.startsWith('Bearer ')) {
+    return next();
+  }
 
   // Only enforce cookie CSRF when auth cookies are present
   if (!hasAuthCookie) {

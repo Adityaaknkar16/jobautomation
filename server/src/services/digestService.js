@@ -3,6 +3,7 @@ import { DiscoveredJob } from '../models/DiscoveredJob.js';
 import { Job } from '../models/Job.js';
 import { Application } from '../models/Application.js';
 import { User } from '../models/User.js';
+import { listUserInboxCursor } from './storage/userJobRepository.js';
 import { decryptDataKey, decryptField } from '../utils/encryption.js';
 import { decryptApplicationHistory, decryptDiscoveredJobDoc } from './fieldCrypto.js';
 import { computeDashboardMetrics } from './dashboardMetrics.js';
@@ -32,10 +33,12 @@ export async function buildDailyDigestForUser({ userId, userDek = null }) {
   const settings = await getOrCreateAlertSettings(userId);
   const minScore = settings.minScore ?? 65;
 
-  const [discoveredDocs, jobs, applications] = await Promise.all([
+  const [ujInbox, discoveredDocs, jobs, applications] = await Promise.all([
+    listUserInboxCursor({ userId, status: 'new', minScore, limit: 10 }).catch(() => ({ items: [] })),
     DiscoveredJob.find({
       userId,
       status: 'new',
+      lifecycleStatus: { $ne: 'closed' },
       matchScore: { $gte: minScore },
     })
       .sort({ matchScore: -1, discoveredAt: -1 })
@@ -45,7 +48,19 @@ export async function buildDailyDigestForUser({ userId, userDek = null }) {
     Application.find({ userId }).lean(),
   ]);
 
-  const topMatches = discoveredDocs.map((d) => decryptDiscoveredJobDoc(d, dek));
+  const userJobMatches = (ujInbox.items || []).map((item) => ({
+    title: item.job?.title || 'Job',
+    company: item.job?.company || 'Company',
+    location: (item.job?.locations || []).map((l) => l.city || l.country).filter(Boolean).join(', ') || 'Remote',
+    link: item.job?.applyUrl || '',
+    matchScore: item.matchScore ?? 0,
+    verdict: String(item.verdict || 'maybe').replace(/^\w/, (c) => c.toUpperCase()),
+  }));
+
+  const topMatches =
+    userJobMatches.length > 0
+      ? userJobMatches
+      : discoveredDocs.map((d) => decryptDiscoveredJobDoc(d, dek));
   const decryptedApps = applications.map((a) => ({
     ...a,
     history: decryptApplicationHistory(a.history || [], dek),

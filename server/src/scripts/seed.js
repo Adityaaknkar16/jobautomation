@@ -6,6 +6,10 @@ import { Resume } from '../models/Resume.js';
 import { SavedAnswer } from '../models/SavedAnswer.js';
 import { Job } from '../models/Job.js';
 import { Application } from '../models/Application.js';
+import { PublicJob } from '../models/PublicJob.js';
+import { ensureStorageIndexes } from '../services/storage/ensureIndexes.js';
+import { saveJobsBatch } from '../services/storage/saveJobService.js';
+import { upsertUserJobForSharedJob } from '../services/storage/userJobRepository.js';
 import { parseResumeSections } from '../services/resumeParser.js';
 import {
   computeBlindIndex,
@@ -62,6 +66,7 @@ async function seed() {
   }
 
   await connectDB(env.mongodbUri);
+  await ensureStorageIndexes();
 
   const emailHash = computeBlindIndex(DEMO_EMAIL);
   let user = await User.findOne({ emailHash }).select('+dataKeyCiphertext');
@@ -283,6 +288,62 @@ async function seed() {
       });
     }
     console.log(`[seed] Inserted ${sampleJobs.length} encrypted sample jobs.`);
+  }
+
+  // Also seed normalized shared public jobs (`jobs`) + user_jobs when collection is empty
+  const existingSharedCount = await PublicJob.countDocuments();
+  if (existingSharedCount === 0) {
+    const seededPublic = await saveJobsBatch(
+      [
+        {
+          title: 'Backend Software Engineer (Node.js & MongoDB)',
+          company: 'Postman',
+          applyUrl: 'https://boards.greenhouse.io/postman/jobs/900101',
+          source: 'greenhouse',
+          sourceJobId: '900101',
+          location: 'Bengaluru, India',
+          salaryRangeText: '20-28 LPA',
+          employmentType: 'full_time',
+          seniority: 'mid',
+          skills: ['Node.js', 'MongoDB', 'TypeScript', 'Redis', 'Docker'],
+          descriptionText: 'Design and scale API microservices with Node.js, MongoDB, Redis, and Docker in Bengaluru.',
+          postedAt: new Date(Date.now() - 2 * 86400_000),
+          confidence: 0.95,
+        },
+        {
+          title: 'Full-Stack Developer (React & Node)',
+          company: 'Linear',
+          applyUrl: 'https://jobs.ashbyhq.com/linear/seed-102',
+          source: 'ashby',
+          sourceJobId: 'seed-102',
+          location: 'Remote',
+          remoteType: 'remote',
+          salaryMin: 120000,
+          salaryMax: 160000,
+          currency: 'USD',
+          salaryPeriod: 'year',
+          employmentType: 'full_time',
+          skills: ['React', 'TypeScript', 'Node.js', 'PostgreSQL'],
+          descriptionText: 'Build collaborative engineering workflows in TypeScript, React, and Node.js.',
+          postedAt: new Date(Date.now() - 1 * 86400_000),
+          confidence: 0.95,
+        },
+      ],
+      { sourceName: 'seed' }
+    );
+
+    for (const pubJob of seededPublic.jobs) {
+      await upsertUserJobForSharedJob({
+        userId: user._id,
+        jobId: pubJob._id,
+        matchScore: 84,
+        verdict: 'yes',
+        whyMatched: ['Seeded strong full-stack skills overlap'],
+        whatsMissing: [],
+        source: 'seed',
+      });
+    }
+    console.log(`[seed] Inserted ${seededPublic.jobs.length} shared public job(s) & linked user_jobs.`);
   }
 
   console.log('[seed] Completed successfully using SEED_DEMO_EMAIL / SEED_DEMO_PASSWORD from env.');

@@ -1,0 +1,28 @@
+{
+  "meta": {
+    "name": "Postman",
+    "total": 2
+  },
+  "jobs": [
+    {
+      "id": 910421,
+      "title": "Software Engineer II - Backend (Node.js & Java)",
+      "absolute_url": "https://boards.greenhouse.io/postman/jobs/910421?utm_source=linkedin",
+      "location": {
+        "name": "Bengaluru, India"
+      },
+      "updated_at": "2026-12-07T08:30:00-05:00",
+      "content": "&lt;p&gt;Build distributed API platform microservices using Node.js, TypeScript, Java, PostgreSQL, Redis, and Docker on AWS. 2-4 years experience preferred.&lt;/p&gt;"
+    },
+    {
+      "id": 910422,
+      "title": "Senior Staff Architect - Platform",
+      "absolute_url": "https://boards.greenhouse.io/postman/jobs/910422",
+      "location": {
+        "name": "San Francisco, CA"
+      },
+      "updated_at": "2026-12-01T10:00:00-05:00",
+      "content": "&lt;p&gt;10+ years of experience leading global infrastructure.&lt;/p&gt;"
+    }
+  ]
+}

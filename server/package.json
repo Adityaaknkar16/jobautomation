@@ -7,6 +7,14 @@
     "dev": "node --watch src/index.js",
     "start": "node src/index.js",
     "seed": "node src/scripts/seed.js",
+    "prune": "node src/scripts/prune.js",
+    "integrity": "node src/scripts/integrityCheck.js",
+    "migrate:up": "node src/scripts/migrate.js up",
+    "migrate:down": "node src/scripts/migrate.js down",
+    "migrate:status": "node src/scripts/migrate.js status",
+    "backup:export": "node src/scripts/encryptedExport.js",
+    "backup:restore-test": "node src/scripts/restoreTest.js",
+    "rotate:keys": "node src/scripts/reencryptKeys.js",
     "test": "node --test tests/*.test.js"
   },
   "engines": {
@@ -22,10 +30,12 @@
     "dotenv": "^16.4.7",
     "exceljs": "^4.4.0",
     "express": "^4.21.2",
+    "express-mongo-sanitize": "^2.2.0",
     "express-rate-limit": "^7.5.0",
     "helmet": "^8.0.0",
     "jsonwebtoken": "^9.0.2",
     "mammoth": "^1.8.0",
+    "migrate-mongo": "^11.0.0",
     "mongoose": "^8.9.5",
     "multer": "^1.4.5-lts.1",
     "node-cron": "^3.0.3",
@@ -36,5 +46,8 @@
     "qrcode": "^1.5.4",
     "sanitize-html": "^2.14.0",
     "zod": "^3.23.8"
+  },
+  "devDependencies": {
+    "mongodb-memory-server": "^10.1.4"
   }
 }

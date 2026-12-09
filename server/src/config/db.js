@@ -6,6 +6,8 @@ import { env } from './env.js';
  */
 export async function connectDB(uri = env.mongodbUri) {
   mongoose.set('strictQuery', true);
+  // Explicitly manage indexes via ensureStorageIndexes / migrations, never autoIndex in production
+  mongoose.set('autoIndex', !env.isProd);
   await mongoose.connect(uri);
   return mongoose.connection;
 }

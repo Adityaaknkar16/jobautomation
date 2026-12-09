@@ -79,6 +79,14 @@ async function extensionApiFetch(path, { method = 'GET', body = null, responseTy
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   (async () => {
+    if (sender?.id !== chrome.runtime.id) {
+      return { ok: false, error: 'Untrusted sender' };
+    }
+    // Config-mutating messages must come from the extension's own page, never a content-script tab
+    const CONFIG_MUTATING = new Set(['SAVE_CONFIG', 'CLEAR_TOKEN']);
+    if (CONFIG_MUTATING.has(message?.type) && sender?.tab) {
+      return { ok: false, error: 'Config changes must originate from extension pages' };
+    }
     switch (message?.type) {
       case 'GET_CONFIG': {
         const cfg = await getExtensionConfig();

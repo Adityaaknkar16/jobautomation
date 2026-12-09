@@ -1,0 +1,19 @@
+{
+  "name": "ExampleCorp",
+  "description": "Cloud API Platform",
+  "jobs": [
+    {
+      "title": "Backend Developer (Node.js)",
+      "shortcode": "WKB1234",
+      "url": "https://apply.workable.com/examplecorp/j/WKB1234/",
+      "shortlink": "https://apply.workable.com/j/WKB1234",
+      "city": "Bengaluru",
+      "state": "Karnataka",
+      "country": "India",
+      "telecommuting": false,
+      "employment_type": "Full-time",
+      "published_on": "2026-12-05T09:00:00Z",
+      "description": "<p>Design scalable REST APIs in Node.js, Express, MongoDB, and Redis.</p>"
+    }
+  ]
+}

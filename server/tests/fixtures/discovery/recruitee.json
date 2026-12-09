@@ -1,0 +1,27 @@
+{
+  "offers": [
+    {
+      "id": 55210,
+      "slug": "backend-engineer-remote",
+      "title": "Backend Engineer (Python & FastAPI)",
+      "company_name": "RecruiteeSample",
+      "remote": true,
+      "remote_code": "remote",
+      "employment_type_code": "full_time",
+      "careers_url": "https://recruiteesample.recruitee.com/o/backend-engineer-remote",
+      "careers_apply_url": "https://recruiteesample.recruitee.com/o/backend-engineer-remote/c/new",
+      "locations": [
+        {
+          "id": 1,
+          "name": "Remote (India)",
+          "city": "Remote",
+          "country": "India",
+          "country_code": "IN"
+        }
+      ],
+      "published_at": "2026-12-06T14:00:00Z",
+      "description": "<p>Build backend APIs using Python, FastAPI, PostgreSQL, and Docker.</p>",
+      "requirements": "<p>2+ years building production APIs.</p>"
+    }
+  ]
+}

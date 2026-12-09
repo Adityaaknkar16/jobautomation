@@ -24,6 +24,11 @@ import { AnswerHistory } from '../../models/AnswerHistory.js';
 import { DealbreakerConfig } from '../../models/DealbreakerConfig.js';
 import { Source } from '../../models/Source.js';
 import { DiscoveredJob } from '../../models/DiscoveredJob.js';
+import { UserJob } from '../../models/UserJob.js';
+import { ManualJob } from '../../models/ManualJob.js';
+import { RoleProfile } from '../../models/RoleProfile.js';
+import { SavedSearch } from '../../models/SavedSearch.js';
+import { DiscoveryEvent } from '../../models/DiscoveryEvent.js';
 import { AlertSettings } from '../../models/AlertSettings.js';
 import { ForwardingInboxConfig } from '../../models/ForwardingInboxConfig.js';
 import { InboundEmailEvent } from '../../models/InboundEmailEvent.js';
@@ -43,8 +48,11 @@ import {
   encryptDataKey,
   encryptField,
   generateDataKey,
+  rotateEnvelopeCiphertext,
   rotateFieldCiphertext,
 } from '../../utils/encryption.js';
+import { getStorageMetrics, pruneStorageData } from '../../services/storage/retentionService.js';
+import { exportEncryptedUserArchive } from '../../scripts/encryptedExport.js';
 import {
   decryptAnswerHistoryDoc,
   decryptApplicationDoc,
@@ -266,6 +274,36 @@ router.post(
         if (dj[f]) dj[f] = rotateFieldCiphertext(dj[f], oldDek, newDek);
       }
       await dj.save();
+    }
+
+    const userJobs = await UserJob.find({ userId: req.user.id });
+    for (const uj of userJobs) {
+      let dirty = false;
+      for (const f of [
+        'notesEncrypted',
+        'snapshotEncrypted',
+        'resumeNoteEncrypted',
+        'appliedAnswersEncrypted',
+        'contactNotesEncrypted',
+      ]) {
+        if (uj[f]) {
+          uj[f] = rotateEnvelopeCiphertext(uj[f], oldDek, newDek);
+          dirty = true;
+        }
+      }
+      if (dirty) await uj.save();
+    }
+
+    const manualJobs = await ManualJob.find({ userId: req.user.id });
+    for (const mj of manualJobs) {
+      let dirty = false;
+      for (const f of ['applyUrlEncrypted', 'descriptionEncrypted', 'notesEncrypted']) {
+        if (mj[f]) {
+          mj[f] = rotateEnvelopeCiphertext(mj[f], oldDek, newDek);
+          dirty = true;
+        }
+      }
+      if (dirty) await mj.save();
     }
 
     const fwdConfig = await ForwardingInboxConfig.findOne({ userId: req.user.id });
@@ -549,6 +587,49 @@ router.get(
 );
 
 router.post(
+  '/export-encrypted',
+  validate({
+    body: z.object({
+      passphrase: z.string().min(8, 'Passphrase must be at least 8 characters').max(128),
+    }),
+  }),
+  asyncHandler(async (req, res) => {
+    const archive = await exportEncryptedUserArchive({
+      userId: req.user.id,
+      userDek: req.userDek,
+      passphrase: req.body.passphrase,
+    });
+    await recordAuditLog({
+      userId: req.user.id,
+      action: 'DATA_EXPORTED_ENCRYPTED',
+      req,
+      metadata: { format: 'encrypted-archive' },
+    });
+    res.setHeader('Content-Type', 'application/json');
+    res.setHeader('Content-Disposition', 'attachment; filename="jobpilot-encrypted-backup.json"');
+    res.setHeader('Cache-Control', 'no-store');
+    return res.send(JSON.stringify(archive, null, 2));
+  })
+);
+
+router.get(
+  '/storage',
+  asyncHandler(async (_req, res) => {
+    const metrics = await getStorageMetrics();
+    return sendSuccess(res, metrics);
+  })
+);
+
+router.post(
+  '/storage/prune',
+  asyncHandler(async (_req, res) => {
+    const pruned = await pruneStorageData();
+    const metrics = await getStorageMetrics();
+    return sendSuccess(res, { pruned, metrics });
+  })
+);
+
+router.post(
   '/panic',
   asyncHandler(async (req, res) => {
     const result = await triggerPanicLockdown({
@@ -602,6 +683,11 @@ router.delete(
       DealbreakerConfig.deleteMany({ userId: req.user.id }),
       Source.deleteMany({ userId: req.user.id }),
       DiscoveredJob.deleteMany({ userId: req.user.id }),
+      UserJob.deleteMany({ userId: req.user.id }),
+      ManualJob.deleteMany({ userId: req.user.id }),
+      RoleProfile.deleteMany({ userId: req.user.id }),
+      SavedSearch.deleteMany({ userId: req.user.id }),
+      DiscoveryEvent.deleteMany({ userId: req.user.id }),
       AlertSettings.deleteMany({ userId: req.user.id }),
       ForwardingInboxConfig.deleteMany({ userId: req.user.id }),
       InboundEmailEvent.deleteMany({ userId: req.user.id }),

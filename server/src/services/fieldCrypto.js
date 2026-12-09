@@ -380,8 +380,12 @@ export function inferDiscoveredJobTaxonomy({
 export function decryptDiscoveredJobDoc(doc, dek) {
   if (!doc) return null;
   const link = decryptField(doc.linkEncrypted, dek);
+  const applyUrl = doc.applyUrlEncrypted ? decryptField(doc.applyUrlEncrypted, dek) : link;
   const location = decryptField(doc.locationEncrypted, dek);
   const description = decryptField(doc.descriptionEncrypted, dek);
+  const descriptionHtmlSanitized = doc.descriptionHtmlEncrypted
+    ? decryptField(doc.descriptionHtmlEncrypted, dek)
+    : '';
   const inferred = inferDiscoveredJobTaxonomy({
     title: doc.title,
     location,
@@ -394,18 +398,47 @@ export function decryptDiscoveredJobDoc(doc, dek) {
     sourceId: doc.sourceId,
     platform: doc.platform,
     company: doc.company,
+    companyDomain: doc.companyDomain || '',
     title: doc.title,
+    normalizedTitle: doc.normalizedTitle || '',
+    canonicalUrl: doc.canonicalUrl || link,
     canonicalUrlHash: doc.canonicalUrlHash,
     jdFingerprint: doc.jdFingerprint || '',
-    link,
+    link: applyUrl || link,
+    applyUrl: applyUrl || link,
     location,
+    locations: Array.isArray(doc.locations) && doc.locations.length > 0 ? doc.locations : (location ? [location] : []),
     description,
+    descriptionText: description,
+    descriptionHtmlSanitized,
+    remoteType: doc.remoteType || (inferred.workMode === 'wfo' ? 'onsite' : inferred.workMode),
+    country: doc.country || '',
+    salaryMin: doc.salaryMin ?? null,
+    salaryMax: doc.salaryMax ?? null,
+    currency: doc.currency || null,
+    salaryPeriod: doc.salaryPeriod || null,
+    salaryRangeText: doc.salaryRangeText || '',
+    employmentType: doc.employmentType || null,
+    seniority: doc.seniority || null,
+    experienceMin: doc.experienceMin ?? null,
+    experienceMax: doc.experienceMax ?? null,
+    skills: Array.isArray(doc.skills) ? doc.skills : [],
+    sources: Array.isArray(doc.sources) ? doc.sources : [],
     workMode: doc.workMode && doc.workMode !== 'unknown' ? doc.workMode : inferred.workMode,
     jobType: doc.jobType || inferred.jobType,
     region: doc.region || inferred.region,
-    salaryRangeText: doc.salaryRangeText || '',
     postedDate: doc.postedDate || null,
+    postedAt: doc.postedDate || null,
+    validThrough: doc.validThrough || null,
+    firstSeenAt: doc.firstSeenAt || doc.discoveredAt || null,
+    lastSeenAt: doc.lastSeenAt || doc.discoveredAt || null,
+    lifecycleStatus: doc.lifecycleStatus || 'open',
+    confidence: doc.confidence || 'high',
     matchScore: doc.matchScore ?? 0,
+    scoreBreakdown: doc.scoreBreakdown || null,
+    whyMatched: Array.isArray(doc.whyMatched) ? doc.whyMatched : [],
+    whatsMissing: Array.isArray(doc.whatsMissing) ? doc.whatsMissing : [],
+    diffHistory: Array.isArray(doc.diffHistory) ? doc.diffHistory : [],
     verdict: doc.verdict || 'Maybe',
     verdictReasons: Array.isArray(doc.verdictReasons) ? doc.verdictReasons : [],
     qualityFlags: Array.isArray(doc.qualityFlags) ? doc.qualityFlags : [],

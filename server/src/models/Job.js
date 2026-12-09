@@ -77,4 +77,4 @@ const jobSchema = new mongoose.Schema(
 jobSchema.index({ userId: 1, status: 1, order: 1 });
 jobSchema.index({ userId: 1, company: 1, title: 1 });
 
-export const Job = mongoose.model('Job', jobSchema);
+export const Job = mongoose.model('Job', jobSchema, 'tracker_jobs');

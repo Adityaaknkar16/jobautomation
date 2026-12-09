@@ -1,10 +1,12 @@
 import { env } from './config/env.js';
 import { connectDB, disconnectDB } from './config/db.js';
+import { ensureStorageIndexes } from './services/storage/ensureIndexes.js';
 import { createApp } from './app.js';
 
 async function bootstrap() {
   await connectDB(env.mongodbUri);
-  console.log(`[db] Connected to MongoDB`);
+  await ensureStorageIndexes();
+  console.log(`[db] Connected to MongoDB & ensured storage indexes`);
 
   const app = createApp();
   const server = app.listen(env.port, () => {

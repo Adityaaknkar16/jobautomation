@@ -110,6 +110,7 @@ export const env = {
     : process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/jobpilot',
   redisUrl: process.env.REDIS_URL || '',
   allowVercelPreviews: process.env.ALLOW_VERCEL_PREVIEWS === 'true',
+  vercelPreviewScope: process.env.VERCEL_PREVIEW_SCOPE || '',
 
   jwtAccessSecret: requireOrDevEphemeral('JWT_ACCESS_SECRET', 48),
   jwtRefreshSecret: requireOrDevEphemeral('JWT_REFRESH_SECRET', 48),
@@ -152,4 +153,17 @@ export const env = {
   telegramBotToken: process.env.TELEGRAM_BOT_TOKEN || '',
   telegramWebhookSecret: requireOrDevEphemeral('TELEGRAM_WEBHOOK_SECRET', 32),
   cronSecret: requireOrDevEphemeral('CRON_SECRET', 32),
+
+  discoveryContactUrl: process.env.DISCOVERY_CONTACT_URL || clientOrigin,
+  discoveryUserAgent:
+    process.env.DISCOVERY_USER_AGENT ||
+    `JobPilotBot/2.0 (+${process.env.DISCOVERY_CONTACT_URL || clientOrigin}; personal-job-search)`,
+  braveSearchApiKey: process.env.BRAVE_SEARCH_API_KEY || '',
+  googleSearchApiKey: process.env.GOOGLE_SEARCH_API_KEY || '',
+  googleSearchCx: process.env.GOOGLE_SEARCH_CX || '',
+  serpApiKey: process.env.SERPAPI_KEY || '',
+  adzunaAppId: process.env.ADZUNA_APP_ID || '',
+  adzunaAppKey: process.env.ADZUNA_APP_KEY || '',
+  joobleApiKey: process.env.JOOBLE_API_KEY || '',
+  enableHeadlessBrowser: process.env.ENABLE_HEADLESS_BROWSER === 'true',
 };

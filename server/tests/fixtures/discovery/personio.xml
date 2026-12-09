@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<workzag-jobs>
+  <position>
+    <id>99812</id>
+    <name>Software Developer (Java / Kotlin)</name>
+    <office>Berlin / Remote</office>
+    <department>Engineering</department>
+    <employmentType>permanent</employmentType>
+    <seniority>experienced</seniority>
+    <createdAt>2026-12-05T10:15:00+00:00</createdAt>
+    <url>https://samplecorp.jobs.personio.com/job/99812</url>
+    <jobDescriptions>
+      <jobDescription>
+        <name>Your Tasks</name>
+        <value><![CDATA[<p>Build distributed JVM services using Java 21, Spring Boot, and PostgreSQL.</p>]]></value>
+      </jobDescription>
+    </jobDescriptions>
+  </position>
+</workzag-jobs>
