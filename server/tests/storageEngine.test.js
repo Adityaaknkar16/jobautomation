@@ -63,6 +63,7 @@ const { runRestoreVerification } = await import('../src/scripts/restoreTest.js')
 const { createApp } = await import('../src/app.js');
 const { signAccessToken } = await import('../src/middleware/auth.js');
 const { PublicJob } = await import('../src/models/PublicJob.js');
+const { Job } = await import('../src/models/Job.js');
 const { JobVersion } = await import('../src/models/JobVersion.js');
 const { Company } = await import('../src/models/Company.js');
 const { IngestError } = await import('../src/models/IngestError.js');
@@ -217,6 +218,39 @@ describe('Job Storage MongoDB Integration, Security, Indexes & 50k Performance',
     }
 
     try {
+      // Pre-check: legacy private `Job` docs (without fingerprint) + malformed null-fingerprint docs in `jobs`
+      // must reconcile cleanly before building unique `fingerprint_1` (fixes Render Atlas E11000 dup key on null).
+      await mongoose.connection.db.dropDatabase();
+      const rawJobsCol = mongoose.connection.db.collection('jobs');
+      const legacyUserId = new mongoose.Types.ObjectId();
+      await rawJobsCol.insertMany([
+        {
+          _id: new mongoose.Types.ObjectId(),
+          userId: legacyUserId,
+          company: 'LegacyCo A',
+          title: 'Java Developer',
+          status: 'Saved',
+        },
+        {
+          _id: new mongoose.Types.ObjectId(),
+          userId: legacyUserId,
+          company: 'LegacyCo B',
+          title: 'Backend Engineer',
+          status: 'Applied',
+        },
+        {
+          _id: new mongoose.Types.ObjectId(),
+          company: 'BackfillCo',
+          title: 'Platform Engineer',
+          status: 'open',
+        },
+      ]);
+      await ensureStorageIndexes();
+      assert.equal(await Job.countDocuments({ userId: legacyUserId }), 2);
+      assert.equal(await PublicJob.countDocuments(), 1);
+      const backfilled = await PublicJob.findOne({ company: 'BackfillCo' }).lean();
+      assert.ok(backfilled?.fingerprint && backfilled.fingerprint.length > 10);
+
       await mongoose.connection.db.dropDatabase();
       await ensureStorageIndexes({ sync: true });
 
