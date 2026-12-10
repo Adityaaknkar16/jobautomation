@@ -57,9 +57,13 @@ export const logger = pino({
 export function requestLoggerMiddleware(req, res, next) {
   const start = Date.now();
   res.on('finish', () => {
+    const reqPath = req.baseUrl + req.path;
+    if ((reqPath === '/healthz' || reqPath === '/api/v1/healthz') && res.statusCode < 400) {
+      return;
+    }
     logger.info({
       method: req.method,
-      path: req.baseUrl + req.path,
+      path: reqPath,
       statusCode: res.statusCode,
       durationMs: Date.now() - start,
     });
