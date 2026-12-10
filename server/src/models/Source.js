@@ -9,6 +9,7 @@ export const SOURCE_PLATFORMS = [
   'recruitee',
   'teamtailor',
   'personio',
+  'government',
   'career_page',
   'sitemap',
   'rss',

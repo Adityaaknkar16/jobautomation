@@ -90,6 +90,21 @@ const userJobSchema = new mongoose.Schema(
     whyMatched: { type: [String], default: [] },
     whatsMissing: { type: [String], default: [] },
     tags: { type: [String], default: [] },
+    locationTier: { type: Number, min: 1, max: 4, default: 2 },
+    preferredCityRank: { type: Number, min: 0, max: 999, default: 500 },
+    eligibilityStatus: {
+      type: String,
+      enum: ['eligible', 'timezone_mismatch', 'excluded'],
+      default: 'eligible',
+    },
+    eligibilityReason: { type: String, trim: true, maxlength: 240, default: '' },
+    timezoneRequirement: { type: String, trim: true, maxlength: 120, default: '' },
+    scamFlagged: { type: Boolean, default: false },
+    scamUnhidden: { type: Boolean, default: false },
+    fresherFriendly: { type: Boolean, default: false },
+    isGovernment: { type: Boolean, default: false },
+    hasSalary: { type: Boolean, default: false },
+    seenAt: { type: Date, default: null },
     linkedResumeVersionId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'Resume',
@@ -126,6 +141,7 @@ userJobSchema.index(
 );
 userJobSchema.index({ userId: 1, status: 1, statusUpdatedAt: -1 });
 userJobSchema.index({ userId: 1, matchScore: -1, _id: -1 });
+userJobSchema.index({ userId: 1, status: 1, locationTier: 1, preferredCityRank: 1, matchScore: -1, _id: -1 });
 userJobSchema.index(
   { userId: 1, followUpAt: 1 },
   { partialFilterExpression: { followUpAt: { $type: 'date' } } }

@@ -12,6 +12,7 @@ import { validate } from '../../middleware/validate.js';
 import { ApiError } from '../../utils/apiError.js';
 import { asyncHandler, sendSuccess } from '../../utils/apiResponse.js';
 import { computeDashboardMetrics } from '../../services/dashboardMetrics.js';
+import { handleDiscoveryInboxQuery } from './discover.routes.js';
 import {
   decryptApplicationHistory,
   decryptJobDoc,
@@ -113,8 +114,31 @@ const verdictPreviewSchema = z.object({
 });
 
 const listQuerySchema = z.object({
-  status: statusEnum.optional(),
+  view: z.enum(['tracker', 'inbox']).optional(),
+  status: z.string().trim().max(30).optional(),
   q: z.string().trim().max(200).optional(),
+  tier: z.string().trim().max(20).optional(),
+  includeExcluded: z.string().trim().max(10).optional(),
+  country: z.string().trim().max(30).optional(),
+  remoteType: z.string().trim().max(30).optional(),
+  workMode: z.string().trim().max(30).optional(),
+  jobType: z.string().trim().max(30).optional(),
+  region: z.string().trim().max(30).optional(),
+  city: z.string().trim().max(80).optional(),
+  state: z.string().trim().max(80).optional(),
+  platform: z.string().trim().max(40).optional(),
+  postedWithin: z.string().trim().max(20).optional(),
+  lifecycleStatus: z.string().trim().max(20).optional(),
+  minScore: z.coerce.number().min(0).max(100).optional(),
+  fresher: z.string().trim().max(10).optional(),
+  hasSalary: z.string().trim().max(10).optional(),
+  sector: z.enum(['all', 'government', 'private']).optional(),
+  includeScam: z.string().trim().max(10).optional(),
+  sort: z.string().trim().max(20).optional(),
+  page: z.coerce.number().int().min(1).max(1000).optional(),
+  limit: z.coerce.number().int().min(1).max(100).optional(),
+  cursorScore: z.coerce.number().optional(),
+  cursorId: z.string().trim().max(40).optional(),
 });
 
 const idParamSchema = z.object({
@@ -193,8 +217,28 @@ router.get(
   '/',
   validate({ query: listQuerySchema }),
   asyncHandler(async (req, res) => {
+    const isInboxRequest =
+      req.query.view === 'inbox' ||
+      ['new', 'saved', 'applied', 'dismissed', 'all'].includes(req.query.status || '') ||
+      req.query.tier !== undefined ||
+      req.query.includeExcluded !== undefined ||
+      req.query.postedWithin !== undefined ||
+      req.query.page !== undefined ||
+      req.query.platform !== undefined ||
+      req.query.state !== undefined ||
+      req.query.hasSalary !== undefined ||
+      req.query.sector !== undefined ||
+      req.query.includeScam !== undefined;
+
+    if (isInboxRequest) {
+      return handleDiscoveryInboxQuery(req, res);
+    }
+
     const filter = { userId: req.user.id };
     if (req.query.status) {
+      if (!JOB_STATUSES.includes(req.query.status)) {
+        throw ApiError.badRequest('Invalid job status filter.');
+      }
       filter.status = req.query.status;
     }
 

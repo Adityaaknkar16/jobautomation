@@ -7,6 +7,16 @@ import {
 } from '../duplicateDetector.js';
 import { inferDiscoveredJobTaxonomy } from '../fieldCrypto.js';
 import { extractJdKeywords } from '../resumeTailor.js';
+import {
+  detectWorkModeAndRelocation,
+  normalizeIndianLocation,
+  normalizeMultilingualTitle,
+  parseIndianExperience,
+  parseIndianSalary,
+  parseIstRelativeDate,
+  parseNoticePreference,
+} from './indiaNormalizer.js';
+import { detectScamSignals } from './scamDetector.js';
 
 export const TITLE_ALIASES = new Map([
   ['sde', 'software developer'],
@@ -174,92 +184,28 @@ export function parseSalaryDetails({
   currency = null,
   salaryPeriod = null,
 } = {}) {
-  const normalizeNum = (n) => {
-    if (n === null || n === undefined || n === '') return null;
-    const num = Number(n);
-    return Number.isFinite(num) && num >= 0 ? num : null;
-  };
-
-  let minVal = normalizeNum(salaryMin);
-  let maxVal = normalizeNum(salaryMax);
-  let cur = currency ? String(currency).trim().toUpperCase() : null;
-  let period = ['year', 'month', 'hour'].includes(salaryPeriod) ? salaryPeriod : null;
-
-  const text = String(salaryText || '').trim();
-  if ((minVal === null && maxVal === null) && text) {
-    if (/₹|\bINR\b|\bRs\.?\b|\bLPA\b|\blakhs?\b/i.test(text)) cur = cur || 'INR';
-    else if (/\$|\bUSD\b/i.test(text)) cur = cur || 'USD';
-    else if (/€|\bEUR\b/i.test(text)) cur = cur || 'EUR';
-    else if (/£|\bGBP\b/i.test(text)) cur = cur || 'GBP';
-
-    if (/\/\s*h(?:ou)?r\b|\bper\s+hour\b|\bhourly\b/i.test(text)) period = 'hour';
-    else if (/\/\s*mo(?:nth)?\b|\bper\s+month\b|\bmonthly\b/i.test(text)) period = 'month';
-    else if (/\/\s*y(?:ea)?r\b|\bper\s+annum\b|\bp\.a\.\b|\bannual(?:ly)?\b|\bLPA\b/i.test(text)) {
-      period = 'year';
-    }
-
-    const lpaMatch = text.match(
-      /(\d+(?:\.\d+)?)\s*(?:[-–to]+\s*(\d+(?:\.\d+)?))?\s*(?:LPA|lakhs?(?:\s*p\.?a\.?)?)/i
-    );
-    if (lpaMatch) {
-      minVal = Math.round(Number(lpaMatch[1]) * 100_000);
-      maxVal = lpaMatch[2] ? Math.round(Number(lpaMatch[2]) * 100_000) : minVal;
-      cur = 'INR';
-      period = 'year';
-    } else {
-      const kRange = text.match(/(\d{2,4})\s*k\s*(?:[-–to]+\s*(\d{2,4})\s*k)?/i);
-      if (kRange) {
-        minVal = Number(kRange[1]) * 1000;
-        maxVal = kRange[2] ? Number(kRange[2]) * 1000 : minVal;
-        period = period || 'year';
-      } else {
-        const cleanedNums = (text.replace(/,/g, '').match(/\b\d{4,9}\b/g) || [])
-          .map(Number)
-          .filter((n) => Number.isFinite(n) && n >= 1000);
-        if (cleanedNums.length >= 2) {
-          minVal = Math.min(cleanedNums[0], cleanedNums[1]);
-          maxVal = Math.max(cleanedNums[0], cleanedNums[1]);
-        } else if (cleanedNums.length === 1) {
-          minVal = cleanedNums[0];
-          maxVal = cleanedNums[0];
-        }
-      }
-    }
-  }
-
-  if (minVal !== null && maxVal !== null && minVal > maxVal) {
-    const tmp = minVal;
-    minVal = maxVal;
-    maxVal = tmp;
-  }
-
+  const parsed = parseIndianSalary({
+    salaryText,
+    salaryMin,
+    salaryMax,
+    currency,
+    salaryPeriod,
+  });
   return {
-    salaryMin: minVal,
-    salaryMax: maxVal,
-    currency: minVal !== null || maxVal !== null ? cur || null : null,
-    salaryPeriod: minVal !== null || maxVal !== null ? period || 'year' : null,
+    salaryMin: parsed.salaryMin,
+    salaryMax: parsed.salaryMax,
+    currency: parsed.currency,
+    salaryPeriod: parsed.salaryPeriod,
   };
 }
 
 export function parseExperienceRange(text = '') {
-  const str = String(text || '');
-  const rangeMatch = str.match(/(\d{1,2})\s*(?:-|–|to)\s*(\d{1,2})\s*\+?\s*(?:years?|yrs?)\b/i);
-  if (rangeMatch) {
-    const a = Number(rangeMatch[1]);
-    const b = Number(rangeMatch[2]);
-    return { experienceMin: Math.min(a, b), experienceMax: Math.max(a, b) };
-  }
-  const singleMatch = str.match(
-    /(?:minimum|at\s+least|min\.?)?\s*(\d{1,2})\s*\+\s*(?:years?|yrs?)\s*(?:of\s+)?(?:experience|exp)?/i
-  );
-  if (singleMatch) {
-    return { experienceMin: Number(singleMatch[1]), experienceMax: null };
-  }
-  const fresherMatch = /\b(0\s*[-–]\s*[12]\s*(?:years?|yrs?)|fresher)\b/i.test(str);
-  if (fresherMatch) {
-    return { experienceMin: 0, experienceMax: 1 };
-  }
-  return { experienceMin: null, experienceMax: null };
+  const parsed = parseIndianExperience(text);
+  return {
+    experienceMin: parsed.experienceMin,
+    experienceMax: parsed.experienceMax,
+    fresherFriendly: parsed.fresherFriendly,
+  };
 }
 
 /**
@@ -354,7 +300,10 @@ export function normalizeRawJob(raw = {}, { now = new Date() } = {}) {
   const descriptionHtmlSanitized = rawHtml ? sanitizeJobHtml(rawHtml) : '';
   const descriptionText = stripHtmlTags(raw.descriptionText || raw.description || rawHtml || '');
 
-  const { normalizedTitle, seniority: parsedSeniority } = normalizeTitleAndSeniority(title);
+  const multilingual = normalizeMultilingualTitle(title);
+  const { normalizedTitle, seniority: parsedSeniority } = normalizeTitleAndSeniority(
+    multilingual.containsIndicScript ? multilingual.englishTitle : title
+  );
   const seniority = raw.seniority || parsedSeniority || null;
 
   const locations = Array.isArray(raw.locations)
@@ -366,9 +315,10 @@ export function normalizeRawJob(raw = {}, { now = new Date() } = {}) {
           .filter(Boolean)
       : [];
   const locationJoined = locations.join(', ');
+  const indiaLocInfo = normalizeIndianLocation(locationJoined, descriptionText);
 
   const taxonomy = inferDiscoveredJobTaxonomy({
-    title,
+    title: multilingual.englishTitle || title,
     location: locationJoined,
     description: descriptionText,
     commitment: raw.commitment || '',
@@ -377,16 +327,19 @@ export function normalizeRawJob(raw = {}, { now = new Date() } = {}) {
   });
 
   const remoteTypeMap = { remote: 'remote', hybrid: 'hybrid', wfo: 'onsite', unknown: 'unknown' };
-  const remoteType =
+  const indiaModeInfo = detectWorkModeAndRelocation(
+    `${title} ${locationJoined} ${descriptionText.slice(0, 600)}`,
     raw.remoteType && ['onsite', 'hybrid', 'remote', 'unknown'].includes(raw.remoteType)
       ? raw.remoteType
-      : remoteTypeMap[taxonomy.workMode] || 'unknown';
+      : remoteTypeMap[taxonomy.workMode] || 'unknown'
+  );
+  const remoteType = indiaModeInfo.remoteType;
 
   const company = String(raw.company || '').trim();
   const companyDomain = String(raw.companyDomain || extractDomainFromUrl(applyUrl) || '').toLowerCase();
   const country =
     String(raw.country || '').trim() ||
-    (taxonomy.region === 'india'
+    (taxonomy.region === 'india' || indiaLocInfo.country === 'IN'
       ? 'India'
       : taxonomy.region === 'worldwide'
         ? 'Worldwide'
@@ -403,11 +356,12 @@ export function normalizeRawJob(raw = {}, { now = new Date() } = {}) {
   const expParsed = parseExperienceRange(`${title}\n${descriptionText}`);
   const experienceMin = raw.experienceMin ?? expParsed.experienceMin;
   const experienceMax = raw.experienceMax ?? expParsed.experienceMax;
+  const noticePreference = raw.noticePreference || parseNoticePreference(descriptionText);
 
   const skills = Array.from(
     new Set([
       ...(Array.isArray(raw.skills) ? raw.skills : []),
-      ...extractJdKeywords(`${title}\n${descriptionText}`, 25),
+      ...extractJdKeywords(`${multilingual.englishTitle || title}\n${descriptionText}`, 25),
     ])
   ).slice(0, 30);
 
@@ -429,12 +383,24 @@ export function normalizeRawJob(raw = {}, { now = new Date() } = {}) {
     .update(`${title}|${company}|${locationJoined}|${descriptionText}|${salaryInfo.salaryMin ?? ''}|${salaryInfo.salaryMax ?? ''}`)
     .digest('hex');
 
-  const postedAt = raw.postedAt || raw.postedDate ? new Date(raw.postedAt || raw.postedDate) : null;
-  const validThrough = raw.validThrough ? new Date(raw.validThrough) : null;
+  const postedAt = parseIstRelativeDate(raw.postedAt || raw.postedDate, now);
+  const validThrough = parseIstRelativeDate(raw.validThrough, now);
+  const scam = raw.scam || detectScamSignals({
+    title,
+    company,
+    applyUrl,
+    salaryRangeText: raw.salaryRangeText || '',
+    salaryMin: salaryInfo.salaryMin,
+    salaryMax: salaryInfo.salaryMax,
+    currency: salaryInfo.currency,
+    salaryPeriod: salaryInfo.salaryPeriod,
+    descriptionText,
+  });
 
   return {
     title,
     normalizedTitle,
+    originalTitle: multilingual.originalTitle,
     company: company || 'Unknown Company',
     companyDomain,
     locations,
@@ -450,6 +416,18 @@ export function normalizeRawJob(raw = {}, { now = new Date() } = {}) {
     seniority,
     experienceMin,
     experienceMax,
+    fresherFriendly: Boolean(raw.fresherFriendly ?? expParsed.fresherFriendly),
+    indiaMeta: {
+      panIndia: indiaLocInfo.panIndia,
+      multipleLocations: indiaLocInfo.multipleLocations,
+      fresherFriendly: Boolean(raw.fresherFriendly ?? expParsed.fresherFriendly),
+      noticePreference,
+      relocationRequired: indiaModeInfo.relocationRequired,
+      originalTitle: multilingual.containsIndicScript ? multilingual.originalTitle : '',
+      states: indiaLocInfo.states,
+    },
+    govtDetails: raw.govtDetails || null,
+    scam,
     skills,
     descriptionText,
     description: descriptionText,
@@ -475,7 +453,7 @@ export function normalizeRawJob(raw = {}, { now = new Date() } = {}) {
     confidence: raw.confidence || 'high',
     workMode: taxonomy.workMode,
     jobType: taxonomy.jobType,
-    region: taxonomy.region,
+    region: taxonomy.region === 'india' || indiaLocInfo.country === 'IN' ? 'india' : taxonomy.region,
     attribution: raw.attribution || '',
   };
 }

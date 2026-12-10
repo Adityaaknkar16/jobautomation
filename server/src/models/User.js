@@ -128,6 +128,14 @@ const userSchema = new mongoose.Schema(
       type: Boolean,
       default: true,
     },
+    lastDiscoveryVisitAt: {
+      type: Date,
+      default: null,
+    },
+    previousDiscoveryVisitAt: {
+      type: Date,
+      default: null,
+    },
   },
   { timestamps: true }
 );

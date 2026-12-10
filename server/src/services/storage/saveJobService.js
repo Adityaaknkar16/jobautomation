@@ -16,11 +16,21 @@ import { RawPayload } from '../../models/RawPayload.js';
 import { analyzeJobQualityFlags } from '../jobQualityFlags.js';
 import { canonicalizeJobUrl } from '../duplicateDetector.js';
 import { extractJdKeywords } from '../resumeTailor.js';
+import { logger } from '../../utils/logger.js';
+import { extractJobEligibility } from '../discovery/locationEligibility.js';
+import {
+  detectWorkModeAndRelocation,
+  normalizeIndianLocation,
+  normalizeMultilingualTitle,
+  parseIndianExperience,
+  parseIndianSalary,
+  parseIstRelativeDate,
+  parseNoticePreference,
+} from '../discovery/indiaNormalizer.js';
+import { detectScamSignals } from '../discovery/scamDetector.js';
 import {
   extractDomainFromUrl,
   normalizeTitleAndSeniority,
-  parseExperienceRange,
-  parseSalaryDetails,
   stripHtmlTags,
 } from '../discovery/normalizer.js';
 import {
@@ -70,6 +80,11 @@ export const rawJobIngestSchema = z.object({
   postedDate: z.union([z.null(), z.string(), z.date()]).optional(),
   validThrough: z.union([z.null(), z.string(), z.date()]).optional(),
   status: z.enum(['open', 'closed', 'unknown']).optional().default('open'),
+  fresherFriendly: z.boolean().optional(),
+  noticePreference: z.string().trim().max(120).optional(),
+  indiaMeta: z.any().optional(),
+  govtDetails: z.any().optional(),
+  scam: z.any().optional(),
 });
 
 const CONFIDENCE_MAP = { high: 0.95, medium: 0.7, low: 0.45 };
@@ -224,7 +239,10 @@ export function normalizeRawJobForPublicStorage(validatedRaw, { now = new Date()
   const rawCanon = canonicalizeJobUrl(validatedRaw.canonicalUrl || applyUrl);
   const canonicalUrl = /^https?:\/\//i.test(rawCanon) ? rawCanon.slice(0, 2000) : undefined;
 
-  const { normalizedTitle, seniority: parsedSeniority } = normalizeTitleAndSeniority(title);
+  const { normalizedTitle, seniority: parsedSeniority } = normalizeTitleAndSeniority(
+    normalizeMultilingualTitle(title).englishTitle || title
+  );
+  const multilingual = normalizeMultilingualTitle(title);
   const rawSen = String(validatedRaw.seniority || parsedSeniority || 'unknown').toLowerCase();
   const seniority = SENIORITY_LEVELS.includes(rawSen) ? rawSen : 'unknown';
 
@@ -246,14 +264,19 @@ export function normalizeRawJobForPublicStorage(validatedRaw, { now = new Date()
     validatedRaw.location,
     remotePreliminary
   );
-  const remoteType = normalizeRemoteEnum(
-    validatedRaw.remoteType,
-    validatedRaw.workplaceType,
-    locations,
-    title
+  const modeInfo = detectWorkModeAndRelocation(
+    `${title} ${validatedRaw.location || ''} ${descriptionPlain.slice(0, 600)}`,
+    normalizeRemoteEnum(
+      validatedRaw.remoteType,
+      validatedRaw.workplaceType,
+      locations,
+      title
+    )
   );
+  const remoteType = modeInfo.remoteType;
+  const indiaLocInfo = normalizeIndianLocation(validatedRaw.location || '', descriptionPlain);
 
-  const salaryDetails = parseSalaryDetails({
+  const salaryDetails = parseIndianSalary({
     salaryText: validatedRaw.salaryRangeText,
     salaryMin: validatedRaw.salaryMin,
     salaryMax: validatedRaw.salaryMax,
@@ -273,7 +296,7 @@ export function normalizeRawJobForPublicStorage(validatedRaw, { now = new Date()
     rawText: salaryRawText,
   };
 
-  const expParsed = parseExperienceRange(`${title}\n${descriptionPlain}`);
+  const expParsed = parseIndianExperience(`${title}\n${descriptionPlain}`);
   const minYears = validatedRaw.experienceMin ?? expParsed.experienceMin ?? null;
   const maxYears = validatedRaw.experienceMax ?? expParsed.experienceMax ?? null;
   const experience = {
@@ -284,11 +307,90 @@ export function normalizeRawJobForPublicStorage(validatedRaw, { now = new Date()
         : null,
   };
 
-  const extractedKw = extractJdKeywords(`${title}\n${descriptionPlain}`, 25);
+  const extractedKw = extractJdKeywords(`${multilingual.englishTitle || title}\n${descriptionPlain}`, 25);
   const skills = normalizeSkillsList([...(validatedRaw.skills || []), ...extractedKw]).slice(0, 35);
 
-  const postedAt = parseUtcDateOrNull(validatedRaw.postedAt || validatedRaw.postedDate);
-  const validThrough = parseUtcDateOrNull(validatedRaw.validThrough);
+  const postedAt = parseIstRelativeDate(validatedRaw.postedAt || validatedRaw.postedDate, now);
+  const validThrough = parseIstRelativeDate(validatedRaw.validThrough, now);
+  const noticePreference =
+    validatedRaw.noticePreference ||
+    validatedRaw.indiaMeta?.noticePreference ||
+    parseNoticePreference(descriptionPlain);
+  const fresherFriendly = Boolean(
+    validatedRaw.fresherFriendly ?? validatedRaw.indiaMeta?.fresherFriendly ?? expParsed.fresherFriendly
+  );
+  const indiaMeta = {
+    panIndia: Boolean(validatedRaw.indiaMeta?.panIndia ?? indiaLocInfo.panIndia),
+    multipleLocations: Boolean(validatedRaw.indiaMeta?.multipleLocations ?? indiaLocInfo.multipleLocations),
+    fresherFriendly,
+    noticePreference: String(noticePreference || '').slice(0, 120),
+    relocationRequired: Boolean(
+      validatedRaw.indiaMeta?.relocationRequired ?? modeInfo.relocationRequired
+    ),
+    originalTitle: multilingual.containsIndicScript
+      ? multilingual.originalTitle.slice(0, 240)
+      : String(validatedRaw.indiaMeta?.originalTitle || '').slice(0, 240),
+    states: Array.from(
+      new Set([
+        ...(Array.isArray(validatedRaw.indiaMeta?.states) ? validatedRaw.indiaMeta.states : []),
+        ...locations.map((l) => l.state).filter(Boolean),
+        ...indiaLocInfo.states,
+      ])
+    ).slice(0, 15),
+  };
+
+  const scamDetected = detectScamSignals({
+    title,
+    company,
+    applyUrl,
+    salaryRangeText: salaryRawText,
+    salaryMin: salary.min,
+    salaryMax: salary.max,
+    currency: salary.currency,
+    salaryPeriod: salary.period,
+    descriptionText: descriptionPlain,
+  });
+  const scam = {
+    isFlagged: Boolean(validatedRaw.scam?.isFlagged ?? scamDetected.isFlagged),
+    riskScore: Math.max(Number(validatedRaw.scam?.riskScore || 0), scamDetected.riskScore),
+    reasons: Array.from(
+      new Set([...(Array.isArray(validatedRaw.scam?.reasons) ? validatedRaw.scam.reasons : []), ...scamDetected.reasons])
+    ),
+    reportedCount: Number(validatedRaw.scam?.reportedCount || 0),
+  };
+
+  const govtDetails = validatedRaw.govtDetails?.isGovernment
+    ? {
+        isGovernment: true,
+        organization: String(validatedRaw.govtDetails.organization || company || '').slice(0, 180),
+        postName: String(validatedRaw.govtDetails.postName || title || '').slice(0, 240),
+        vacancies: String(validatedRaw.govtDetails.vacancies || '').slice(0, 80),
+        qualification: String(validatedRaw.govtDetails.qualification || '').slice(0, 300),
+        ageLimit: String(validatedRaw.govtDetails.ageLimit || '').slice(0, 120),
+        applicationStartDate: parseIstRelativeDate(validatedRaw.govtDetails.applicationStartDate, now),
+        lastDate: parseIstRelativeDate(validatedRaw.govtDetails.lastDate, now),
+        fee: String(validatedRaw.govtDetails.fee || '').slice(0, 160),
+        officialNotificationUrl: String(
+          validatedRaw.govtDetails.officialNotificationUrl || applyUrl || ''
+        ).slice(0, 1000),
+        officialApplyUrl: String(validatedRaw.govtDetails.officialApplyUrl || applyUrl || '').slice(
+          0,
+          1000
+        ),
+      }
+    : {
+        isGovernment: false,
+        organization: '',
+        postName: '',
+        vacancies: '',
+        qualification: '',
+        ageLimit: '',
+        applicationStartDate: null,
+        lastDate: null,
+        fee: '',
+        officialNotificationUrl: '',
+        officialApplyUrl: '',
+      };
   const employmentType = normalizeEmploymentEnum(
     validatedRaw.employmentType,
     validatedRaw.commitment,
@@ -330,6 +432,23 @@ export function normalizeRawJobForPublicStorage(validatedRaw, { now = new Date()
 
   const status = PUBLIC_JOB_STATUSES.includes(validatedRaw.status) ? validatedRaw.status : 'open';
   const fingerprint = computeJobFingerprint({ company, normalizedTitle, locations, remoteType });
+  const eligRaw = extractJobEligibility({
+    title,
+    location: validatedRaw.location || '',
+    locations,
+    remoteType,
+    workplaceType: validatedRaw.workplaceType || '',
+    descriptionText: descriptionPlain,
+  });
+  const eligibility = {
+    regionsAllowed: eligRaw.regionsAllowed,
+    countriesAllowed: eligRaw.countriesAllowed,
+    countriesExcluded: eligRaw.countriesExcluded,
+    timezoneRange: eligRaw.timezoneRange,
+    relocationOrVisa: eligRaw.relocationOrVisa,
+    confidence: eligRaw.confidence,
+    reasonPhrase: eligRaw.reasonPhrase,
+  };
   const descriptionHash = computeMeaningfulJobHash({
     title,
     salary,
@@ -372,6 +491,10 @@ export function normalizeRawJobForPublicStorage(validatedRaw, { now = new Date()
       ghostRisk: qualityMeta.ghostRisk,
       completeness,
     },
+    eligibility,
+    indiaMeta,
+    govtDetails,
+    scam,
     schemaVersion: 1,
   };
 }
@@ -573,6 +696,10 @@ function buildMergedDocumentState(existingDoc, incoming, now) {
       missedRunCount: 0,
       sources: nextSources,
       quality: incoming.quality,
+      eligibility: incoming.eligibility,
+      indiaMeta: incoming.indiaMeta,
+      govtDetails: existingDoc.govtDetails?.isGovernment ? existingDoc.govtDetails : incoming.govtDetails,
+      scam: existingDoc.scam?.reportedCount ? { ...incoming.scam, reportedCount: existingDoc.scam.reportedCount, isFlagged: existingDoc.scam.isFlagged || incoming.scam?.isFlagged } : incoming.scam,
       schemaVersion: 1,
     },
   };
@@ -836,6 +963,10 @@ export async function saveJobsBatch(
               missedRunCount: 0,
               sources: item._extraSources || [item.sourceEntry],
               quality: item.quality,
+              eligibility: item.eligibility,
+              indiaMeta: item.indiaMeta,
+              govtDetails: item.govtDetails,
+              scam: item.scam,
               schemaVersion: 1,
             },
             $max: { lastSeenAt: now },
@@ -889,27 +1020,64 @@ export async function saveJobsBatch(
     }
   }
 
+  const bulkWriteErrors = [];
+  let driverInserted = 0;
+  let driverModified = 0;
+  let hasDriverCounts = false;
+
   for (let i = 0; i < bulkOps.length; i += BULK_BATCH_SIZE) {
     const batch = bulkOps.slice(i, i + BULK_BATCH_SIZE);
     const driverOps = batch.map(({ updateOne }) => ({ updateOne }));
     try {
-      await PublicJob.bulkWrite(driverOps, { ordered: false });
+      const bulkRes = await PublicJob.bulkWrite(driverOps, { ordered: false });
+      if (
+        bulkRes &&
+        (bulkRes.upsertedCount !== undefined ||
+          bulkRes.insertedCount !== undefined ||
+          bulkRes.modifiedCount !== undefined)
+      ) {
+        hasDriverCounts = true;
+        driverInserted += (bulkRes.upsertedCount || 0) + (bulkRes.insertedCount || 0);
+        driverModified += bulkRes.modifiedCount || 0;
+      }
     } catch (err) {
       const writeErrors = err?.writeErrors || [];
-      const hasDupKey =
-        err?.code === 11000 || writeErrors.some((w) => w.code === 11000 || w.err?.code === 11000);
-      if (!hasDupKey) throw err;
+      const nonDupErrors = writeErrors.filter((w) => w.code !== 11000 && w.err?.code !== 11000);
+      const dupErrors = writeErrors.filter((w) => w.code === 11000 || w.err?.code === 11000);
 
-      // Retry only duplicate-key conflicted items individually as atomic updates
-      for (const we of writeErrors) {
+      for (const we of dupErrors) {
         const failedIdx = we.index;
         const metaItem = batch[failedIdx]?._metaItem;
         if (metaItem) retryQueue.push(metaItem);
       }
-      if (writeErrors.length === 0) {
+      if (err?.code === 11000 && writeErrors.length === 0) {
         batch.forEach((b) => retryQueue.push(b._metaItem));
       }
+
+      for (const we of nonDupErrors) {
+        const msg = we?.errmsg || we?.err?.errmsg || we?.message || 'Unknown bulkWrite error';
+        bulkWriteErrors.push({ index: we.index, code: we.code || we.err?.code || 'WRITE_ERROR', message: msg });
+        logger.error({ event: 'public_job_bulk_write_error', source: sourceName, code: we.code, message: msg });
+      }
+      if (!err?.code && nonDupErrors.length === 0 && dupErrors.length === 0) {
+        logger.error({ event: 'public_job_bulk_write_fatal', source: sourceName, message: err?.message });
+        throw err;
+      }
     }
+  }
+
+  if (bulkWriteErrors.length > 0) {
+    await logIngestErrors(
+      bulkWriteErrors.map((e) => ({
+        source: String(sourceName || 'unknown'),
+        sourceId: sourceId || null,
+        reason: e.message,
+        errorCode: String(e.code || 'BULK_WRITE_ERROR'),
+        payloadHash: crypto.createHash('sha256').update(JSON.stringify(e)).digest('hex'),
+        createdAt: now,
+        schemaVersion: 1,
+      }))
+    );
   }
 
   for (const item of retryQueue) {
@@ -963,10 +1131,12 @@ export async function saveJobsBatch(
 
   return {
     jobs: finalDocs,
-    created: createdCount,
-    updated: updatedCount,
+    created: hasDriverCounts ? Math.max(0, Math.min(createdCount, driverInserted || createdCount)) : createdCount,
+    updated: hasDriverCounts ? Math.max(updatedCount, driverModified) : updatedCount,
     unchanged: unchangedCount,
-    errors: ingestErrors.length,
+    failed: ingestErrors.length + bulkWriteErrors.length,
+    errors: ingestErrors.length + bulkWriteErrors.length,
+    writeErrors: bulkWriteErrors,
   };
 }
 

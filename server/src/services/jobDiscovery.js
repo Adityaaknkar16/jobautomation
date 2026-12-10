@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import { DiscoveryUserRun } from '../models/DiscoveryUserRun.js';
 import { Source } from '../models/Source.js';
 import { DiscoveredJob } from '../models/DiscoveredJob.js';
 import { PublicJob } from '../models/PublicJob.js';
@@ -9,6 +10,7 @@ import { DealbreakerConfig } from '../models/DealbreakerConfig.js';
 import { User } from '../models/User.js';
 import { ApiError } from '../utils/apiError.js';
 import { decryptDataKey } from '../utils/encryption.js';
+import { logger } from '../utils/logger.js';
 import { safeFetch } from '../utils/ssrf.js';
 import {
   canonicalizeJobUrl,
@@ -30,11 +32,23 @@ import {
   encryptDiscoveredJobFields,
   inferDiscoveredJobTaxonomy,
 } from './fieldCrypto.js';
-import { BUNDLED_AGGREGATOR_SEEDS, BUNDLED_COMPANY_SEEDS } from './discovery/companyDiscovery.js';
+import {
+  BUNDLED_AGGREGATOR_SEEDS,
+  BUNDLED_COMPANY_SEEDS,
+  BUNDLED_GOVERNMENT_SEEDS,
+  PRIORITY_STARTER_COMPANIES,
+  syncSharedCompaniesCatalog,
+} from './discovery/companyDiscovery.js';
+import { seedIndiaSourceRegistry } from './discovery/complianceGate.js';
+import { detectScamSignals } from './discovery/scamDetector.js';
+import { discoverFromAdapter } from './discovery/adapters.js';
 import { runSingleSourceDiscovery } from './discovery/engine.js';
 import { DEFAULT_HOST_RATE_LIMIT_MS } from './discovery/httpClient.js';
+import { classifyJobLocationTier } from './discovery/locationEligibility.js';
 import { scoreJobAgainstRoleProfile } from './discovery/matchingEngine.js';
 import { getOrGenerateRoleProfile } from './discovery/roleProfileService.js';
+import { saveJobsBatch } from './storage/saveJobService.js';
+import { upsertUserJobForSharedJob } from './storage/userJobRepository.js';
 
 export { inferDiscoveredJobTaxonomy };
 
@@ -67,11 +81,17 @@ export const ALLOWED_DISCOVERY_HOSTS = [
   'www.himalayas.app',
   'www.workingnomads.com',
   'workingnomads.com',
+  '.gov.in',
+  '.nic.in',
+  '.ac.in',
+  'ibps.in',
+  'www.ibps.in',
 ];
 
 export const DEFAULT_STARTER_SOURCES = [
-  ...BUNDLED_AGGREGATOR_SEEDS.map((s) => ({ ...s, schedule: 'daily' })),
-  ...BUNDLED_COMPANY_SEEDS.map((s) => ({ ...s, schedule: 'daily' })),
+  ...BUNDLED_AGGREGATOR_SEEDS.map((s) => ({ ...s, schedule: 'every_6h' })),
+  ...BUNDLED_GOVERNMENT_SEEDS.map((s) => ({ ...s, schedule: 'daily' })),
+  ...BUNDLED_COMPANY_SEEDS.map((s) => ({ ...s, schedule: 'every_6h' })),
 ];
 
 export const MAX_JOBS_PER_SOURCE_RUN = 50;
@@ -90,8 +110,14 @@ export async function syncMissingStarterSources(userId) {
   }));
 
   if (toCreate.length > 0) {
-    await Source.insertMany(toCreate);
+    await Source.insertMany(toCreate, { ordered: false }).catch((err) => {
+      if (err?.code !== 11000 && !err?.writeErrors?.every((e) => e.code === 11000)) {
+        logger.warn({ err: err.message, userId: String(userId) }, '[discovery] syncMissingStarterSources partial warning');
+      }
+    });
   }
+  await syncSharedCompaniesCatalog(BUNDLED_COMPANY_SEEDS, 'seed').catch(() => {});
+  await seedIndiaSourceRegistry().catch(() => {});
   return toCreate.length;
 }
 
@@ -1212,8 +1238,52 @@ export function filterDedupeAndScoreJobs({
   return processed;
 }
 
+const AGGREGATOR_PLATFORMS = new Set([
+  'arbeitnow',
+  'himalayas',
+  'jobicy',
+  'themuse',
+  'workingnomads',
+  'remotive',
+  'remoteok',
+  'weworkremotely',
+  'hn_hiring',
+  'adzuna',
+  'jooble',
+]);
+
+function orderAndInterleaveSources(sourceDocs = []) {
+  const aggregators = [];
+  const indiaOrManual = [];
+  const atsByPlatform = new Map();
+
+  for (const s of sourceDocs) {
+    const plat = String(s.platform || '').toLowerCase();
+    const label = `${s.name || ''} ${s.companyIdentifier || ''}`.toLowerCase();
+    if (AGGREGATOR_PLATFORMS.has(plat)) {
+      aggregators.push(s);
+    } else if (s.origin === 'manual' || s.origin === 'discovered' || /\bindia\b/.test(label)) {
+      indiaOrManual.push(s);
+    } else {
+      if (!atsByPlatform.has(plat)) atsByPlatform.set(plat, []);
+      atsByPlatform.get(plat).push(s);
+    }
+  }
+
+  const interleaved = [...aggregators, ...indiaOrManual];
+  const buckets = Array.from(atsByPlatform.values());
+  let idx = 0;
+  while (buckets.some((b) => idx < b.length)) {
+    for (const bucket of buckets) {
+      if (idx < bucket.length) interleaved.push(bucket[idx]);
+    }
+    idx += 1;
+  }
+  return interleaved;
+}
+
 /**
- * Run discovery for all enabled sources of a specific user and store encrypted DiscoveredJob docs.
+ * Run discovery for all enabled sources of a specific user and store normalized jobs in MongoDB.
  */
 export async function runDiscoveryForUser({
   userId,
@@ -1221,6 +1291,9 @@ export async function runDiscoveryForUser({
   includeStarterPresets = false,
   fetchImpl = safeFetch,
   delayMs = 300,
+  sourceTimeoutMs = 30000,
+  maxSources = 0,
+  onBatchComplete = null,
 }) {
   const user = await User.findById(userId).select('+dataKeyCiphertext').lean();
   if (!user) throw ApiError.notFound('User not found.');
@@ -1251,16 +1324,28 @@ export async function runDiscoveryForUser({
     }
   }
 
+  // Sort oldest-checked first within priority tiers so repeated runs rotate cleanly over 300+ companies
+  sourceDocs.sort((a, b) => {
+    const aTime = a.lastRunAt ? new Date(a.lastRunAt).getTime() : 0;
+    const bTime = b.lastRunAt ? new Date(b.lastRunAt).getTime() : 0;
+    return aTime - bTime;
+  });
+
+  let orderedSources = orderAndInterleaveSources(sourceDocs);
+  if (maxSources > 0 && orderedSources.length > maxSources && (!Array.isArray(sourceIds) || sourceIds.length === 0)) {
+    orderedSources = orderedSources.slice(0, maxSources);
+  }
+
   const profile = decryptProfileDoc(profileDoc, dek) || {};
   const masterResume = decryptResumeDoc(masterDoc, dek);
   const masterText = masterResume?.rawText || '';
   const results = [];
   const rateLimitMs = delayMs === 0 ? 0 : DEFAULT_HOST_RATE_LIMIT_MS;
 
-  const BATCH_SIZE = 4;
-  for (let start = 0; start < sourceDocs.length; start += BATCH_SIZE) {
-    const batch = sourceDocs.slice(start, start + BATCH_SIZE);
-    const batchResults = await Promise.all(
+  const BATCH_SIZE = 6;
+  for (let start = 0; start < orderedSources.length; start += BATCH_SIZE) {
+    const batch = orderedSources.slice(start, start + BATCH_SIZE);
+    const settled = await Promise.allSettled(
       batch.map((source) =>
         runSingleSourceDiscovery({
           userId,
@@ -1273,13 +1358,197 @@ export async function runDiscoveryForUser({
           fetchImpl,
           rateLimitMs,
           sleepImpl: delayMs === 0 ? async () => {} : undefined,
+          persistExcluded: true,
+          sourceTimeoutMs,
         })
       )
     );
+
+    const batchResults = settled.map((outcome, i) => {
+      if (outcome.status === 'fulfilled') return outcome.value;
+      const src = batch[i];
+      logger.error(
+        { sourceId: String(src?._id || ''), platform: src?.platform, err: outcome.reason?.message },
+        '[discovery] Source crashed unexpectedly in batch'
+      );
+      return {
+        sourceId: String(src?._id || ''),
+        name: src?.name || 'Unknown source',
+        platform: src?.platform || 'unknown',
+        status: 'error',
+        errorCode: outcome.reason?.code || 'UNEXPECTED_ERROR',
+        error: outcome.reason?.message || 'Source run failed unexpectedly',
+        fetched: 0,
+        matched: 0,
+        storedNew: 0,
+        updatedCount: 0,
+        closedCount: 0,
+      };
+    });
+
     results.push(...batchResults);
+    if (typeof onBatchComplete === 'function') {
+      await onBatchComplete({
+        processedSources: Math.min(orderedSources.length, start + batch.length),
+        totalSources: orderedSources.length,
+        batchResults,
+        allResults: results,
+      }).catch(() => {});
+    }
   }
 
+  logger.info(
+    {
+      userId: String(userId),
+      sourcesProcessed: results.length,
+      storedNew: results.reduce((sum, r) => sum + (r.storedNew || 0), 0),
+      updatedCount: results.reduce((sum, r) => sum + (r.updatedCount || 0), 0),
+      errors: results.filter((r) => r.status === 'error' || r.status === 'disabled').length,
+    },
+    '[discovery] Completed user discovery run'
+  );
+
   return results;
+}
+
+/**
+ * Start a tracked discovery run (`DiscoveryUserRun`) for a user, saving incrementally per batch.
+ * Supports background execution (`background: true`, HTTP 202 + polling `GET /api/v1/discovery/runs/:id`)
+ * so Render request timeouts never drop discovered jobs.
+ */
+export async function startUserDiscoveryRun({
+  userId,
+  sourceIds = null,
+  includeStarterPresets = false,
+  trigger = 'manual',
+  background = true,
+  maxSources = 60,
+  fetchImpl = safeFetch,
+  delayMs = 300,
+  sourceTimeoutMs = 30000,
+}) {
+  const user = await User.findById(userId).select('_id').lean();
+  if (!user) throw ApiError.notFound('User not found.');
+
+  if (includeStarterPresets && (!Array.isArray(sourceIds) || sourceIds.length === 0)) {
+    await syncMissingStarterSources(userId);
+  }
+  const existingTotal = await Source.countDocuments({ userId });
+  if (existingTotal === 0 && (!Array.isArray(sourceIds) || sourceIds.length === 0)) {
+    await syncMissingStarterSources(userId);
+  }
+
+  const enabledCount = await Source.countDocuments({
+    userId,
+    enabled: true,
+    ...(Array.isArray(sourceIds) && sourceIds.length > 0 ? { _id: { $in: sourceIds } } : {}),
+  });
+  const targetTotal =
+    maxSources > 0 && (!Array.isArray(sourceIds) || sourceIds.length === 0)
+      ? Math.min(enabledCount, maxSources)
+      : enabledCount;
+
+  const runDoc = await DiscoveryUserRun.create({
+    userId,
+    trigger,
+    status: 'running',
+    totalSources: targetTotal,
+    processedSources: 0,
+    startedAt: new Date(),
+  });
+
+  const executeRun = async () => {
+    try {
+      const results = await runDiscoveryForUser({
+        userId,
+        sourceIds,
+        includeStarterPresets: false,
+        fetchImpl,
+        delayMs,
+        sourceTimeoutMs,
+        maxSources,
+        onBatchComplete: async ({ processedSources, totalSources, batchResults, allResults }) => {
+          const fetchedCount = allResults.reduce((s, r) => s + (r.fetched || 0), 0);
+          const matchedCount = allResults.reduce((s, r) => s + (r.matched || 0), 0);
+          const storedNew = allResults.reduce((s, r) => s + (r.storedNew || 0), 0);
+          const updatedCount = allResults.reduce((s, r) => s + (r.updatedCount || 0), 0);
+          const failedCount = allResults.filter((r) => r.status === 'error' || r.status === 'disabled').length;
+          const entries = batchResults.map((r) => ({
+            sourceId: r.sourceId || '',
+            name: r.name || '',
+            platform: r.platform || '',
+            status: r.status || 'success',
+            fetched: r.fetched || 0,
+            matched: r.matched || 0,
+            storedNew: r.storedNew || 0,
+            updatedCount: r.updatedCount || 0,
+            error: r.error || '',
+          }));
+          await DiscoveryUserRun.updateOne(
+            { _id: runDoc._id },
+            {
+              $set: {
+                totalSources,
+                processedSources,
+                fetchedCount,
+                matchedCount,
+                storedNew,
+                updatedCount,
+                failedCount,
+              },
+              $push: { sourceResults: { $each: entries } },
+            }
+          ).catch(() => {});
+        },
+      });
+
+      const failedCount = results.filter((r) => r.status === 'error' || r.status === 'disabled').length;
+      const okCount = results.filter((r) => r.status === 'success').length;
+      const finalStatus =
+        results.length > 0 && okCount === 0 && failedCount > 0
+          ? 'failed'
+          : failedCount > 0
+            ? 'partial'
+            : 'completed';
+
+      await DiscoveryUserRun.updateOne(
+        { _id: runDoc._id },
+        {
+          $set: {
+            status: finalStatus,
+            processedSources: results.length,
+            finishedAt: new Date(),
+          },
+        }
+      ).catch(() => {});
+      return results;
+    } catch (err) {
+      logger.error({ runId: String(runDoc._id), err: err.message }, '[discovery] Background run failed');
+      await DiscoveryUserRun.updateOne(
+        { _id: runDoc._id },
+        {
+          $set: {
+            status: 'failed',
+            errorMessage: err.message || 'Discovery run failed',
+            finishedAt: new Date(),
+          },
+        }
+      ).catch(() => {});
+      if (!background) throw err;
+      return [];
+    }
+  };
+
+  if (background) {
+    setImmediate(() => {
+      executeRun().catch(() => {});
+    });
+    return { run: runDoc.toObject(), background: true };
+  }
+
+  const results = await executeRun();
+  const updatedRun = await DiscoveryUserRun.findById(runDoc._id).lean();
+  return { run: updatedRun || runDoc.toObject(), results, background: false };
 }
 
 /**
@@ -1351,6 +1620,11 @@ export async function rescoreInboxForUser({ userId, userDek }) {
         dealbreakers: dealbreakers || {},
         qualityFlags: scored.qualityFlags || [],
       });
+      const locClass = classifyJobLocationTier({
+        job: pub,
+        eligibility: pub.eligibility,
+        roleProfile,
+      });
       const vLower = String(verdictRes.verdict || 'maybe').toLowerCase();
       ujOps.push({
         updateOne: {
@@ -1362,6 +1636,11 @@ export async function rescoreInboxForUser({ userId, userDek }) {
               scoreBreakdown: scored.scoreBreakdown,
               whyMatched: scored.whyMatched,
               whatsMissing: scored.whatsMissing,
+              locationTier: locClass.locationTier,
+              preferredCityRank: locClass.preferredCityRank,
+              eligibilityStatus: locClass.eligibilityStatus,
+              eligibilityReason: locClass.eligibilityReason,
+              timezoneRequirement: locClass.timezoneRequirement,
             },
           },
         },
@@ -1459,6 +1738,8 @@ export async function quickSearchPublicJobs({
     'remoteok',
     'weworkremotely',
     'hn_hiring',
+    'adzuna',
+    'jooble',
   ],
   companySlug = '',
   atsPlatform = '',
@@ -1466,14 +1747,19 @@ export async function quickSearchPublicJobs({
   jobType = 'all',
   region = 'all',
   includeGlobalStarterBoards = false,
+  includeExcluded = false,
   matchProfile = true,
   minMatchScore = 0,
   fetchImpl = safeFetch,
 }) {
-  const [profileDoc, masterDoc, dealbreakers] = await Promise.all([
+  const isDbConnected = mongoose.connection?.readyState === 1;
+  const [profileDoc, masterDoc, dealbreakers, roleProfile] = await Promise.all([
     Profile.findOne({ userId }).lean(),
     Resume.findOne({ userId, isMaster: true }).lean(),
     DealbreakerConfig.findOne({ userId }).lean(),
+    isDbConnected && userId
+      ? getOrGenerateRoleProfile({ userId, userDek, useAiSynonyms: false }).catch(() => ({}))
+      : Promise.resolve({}),
   ]);
 
   const profile = decryptProfileDoc(profileDoc, userDek) || {};
@@ -1486,7 +1772,19 @@ export async function quickSearchPublicJobs({
     profile,
   });
 
-  const targets = platforms.map((platform) => ({ platform, companyIdentifier: '', keywords }));
+  const targetKeys = new Set();
+  const targets = [];
+  const pushTarget = (t) => {
+    const k = `${t.platform}:${t.companyIdentifier || ''}`;
+    if (!targetKeys.has(k)) {
+      targetKeys.add(k);
+      targets.push(t);
+    }
+  };
+
+  for (const platform of platforms) {
+    pushTarget({ platform, companyIdentifier: '', keywords });
+  }
   if (
     includeGlobalStarterBoards ||
     jobType === 'internship' ||
@@ -1494,49 +1792,106 @@ export async function quickSearchPublicJobs({
     region === 'other_countries'
   ) {
     if (jobType === 'internship' || includeGlobalStarterBoards) {
-      targets.push({ platform: 'themuse', companyIdentifier: 'internships', keywords });
+      pushTarget({ platform: 'themuse', companyIdentifier: 'internships', keywords });
     }
     if (region === 'india' || includeGlobalStarterBoards) {
-      targets.push(
-        { platform: 'themuse', companyIdentifier: 'india', keywords },
-        { platform: 'greenhouse', companyIdentifier: 'postman', keywords },
-        { platform: 'greenhouse', companyIdentifier: 'razorpay', keywords },
-        { platform: 'greenhouse', companyIdentifier: 'browserstack', keywords },
-        { platform: 'lever', companyIdentifier: 'meesho', keywords },
-        { platform: 'lever', companyIdentifier: 'atlassian', keywords }
-      );
+      pushTarget({ platform: 'themuse', companyIdentifier: 'india', keywords });
+      for (const co of PRIORITY_STARTER_COMPANIES.filter((c) => c.regionTag === 'india')) {
+        pushTarget({ platform: co.platform, companyIdentifier: co.companyIdentifier, keywords });
+      }
     }
     if (includeGlobalStarterBoards || region === 'other_countries') {
-      targets.push(
-        { platform: 'greenhouse', companyIdentifier: 'stripe', keywords },
-        { platform: 'greenhouse', companyIdentifier: 'cloudflare', keywords },
-        { platform: 'greenhouse', companyIdentifier: 'databricks', keywords }
-      );
+      for (const co of PRIORITY_STARTER_COMPANIES.filter((c) => c.regionTag !== 'india')) {
+        pushTarget({ platform: co.platform, companyIdentifier: co.companyIdentifier, keywords });
+      }
     }
   }
-  if (companySlug && ['greenhouse', 'lever', 'ashby', 'workable'].includes(atsPlatform)) {
-    targets.unshift({
+  if (
+    companySlug &&
+    [
+      'greenhouse',
+      'lever',
+      'ashby',
+      'workable',
+      'smartrecruiters',
+      'recruitee',
+      'teamtailor',
+      'personio',
+    ].includes(atsPlatform)
+  ) {
+    const customTarget = {
       platform: atsPlatform,
       companyIdentifier: companySlug,
       keywords,
-    });
+    };
+    targets.unshift(customTarget);
   }
+
+  const ADAPTER_ONLY_PLATFORMS = new Set([
+    'smartrecruiters',
+    'recruitee',
+    'teamtailor',
+    'personio',
+    'adzuna',
+    'jooble',
+  ]);
+
+  const withQuickTimeout = (promise, ms = 10000) => {
+    let timer;
+    return Promise.race([
+      promise,
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('Source request timed out')), ms);
+      }),
+    ]).finally(() => clearTimeout(timer));
+  };
 
   const allRaw = [];
   const sourceStatuses = [];
 
-  await Promise.all(
+  await Promise.allSettled(
     targets.map(async (target) => {
       const label = target.companyIdentifier
         ? `${target.platform}:${target.companyIdentifier}`
         : target.platform;
       try {
-        const fetched = await fetchJobsForSource(target, { fetchImpl });
+        let fetched = [];
+        let attribution = '';
+        if (ADAPTER_ONLY_PLATFORMS.has(target.platform)) {
+          const adapterRes = await withQuickTimeout(
+            discoverFromAdapter(target, { fetchImpl, rateLimitMs: 0, useCache: false })
+          );
+          if (adapterRes.skippedReason) {
+            sourceStatuses.push({
+              platform: label,
+              status: 'skipped',
+              fetchedCount: 0,
+              reason: adapterRes.skippedReason,
+            });
+            return;
+          }
+          attribution = adapterRes.attribution || '';
+          fetched = (adapterRes.jobs || []).map((j) => ({
+            platform: target.platform,
+            company: j.company,
+            title: j.title,
+            link: j.applyUrl || j.canonicalUrl,
+            location: j.location || (j.locations || [])[0]?.city || '',
+            description: j.descriptionText || '',
+            postedDate: j.postedAt || null,
+            salaryRangeText: j.salaryRangeText || '',
+            employmentType: j.employmentType || '',
+            workplaceType: j.remoteType || '',
+          }));
+        } else {
+          fetched = await withQuickTimeout(fetchJobsForSource(target, { fetchImpl }));
+        }
         allRaw.push(...fetched);
         sourceStatuses.push({
           platform: label,
           status: 'ok',
           fetchedCount: fetched.length,
+          ...(attribution ? { attribution } : {}),
         });
       } catch (err) {
         sourceStatuses.push({
@@ -1578,11 +1933,135 @@ export async function quickSearchPublicJobs({
     jobs = jobs.filter((j) => j.region === region);
   }
 
+  // Classify every matched job with structured India-first eligibility & Location Priority Tier & Scam flags
+  const classifiedJobs = jobs.map((job) => {
+    const locClass = classifyJobLocationTier({ job, roleProfile });
+    const scam = detectScamSignals({
+      title: job.title,
+      company: job.company,
+      applyUrl: job.canonicalUrl || job.link,
+      salaryRangeText: job.salaryRangeText,
+      descriptionText: job.description || job.jdText || '',
+    });
+    return {
+      ...job,
+      locationTier: locClass.locationTier,
+      tierLabel: locClass.tierLabel,
+      preferredCityRank: locClass.preferredCityRank,
+      eligibilityStatus: locClass.eligibilityStatus,
+      eligibilityReason: locClass.eligibilityReason,
+      timezoneRequirement: locClass.timezoneRequirement,
+      eligibility: locClass.eligibility,
+      scam,
+      scamFlagged: scam.isFlagged,
+    };
+  });
+
+  // Sort strictly by Location Priority Tier -> Preferred City Rank -> Keyword Hits -> Match Score -> Freshness
+  classifiedJobs.sort((a, b) => {
+    const tierDiff = (a.locationTier || 2) - (b.locationTier || 2);
+    if (tierDiff !== 0) return tierDiff;
+    const cityDiff = (a.preferredCityRank ?? 500) - (b.preferredCityRank ?? 500);
+    if (cityDiff !== 0) return cityDiff;
+    if (keywords.length > 0) {
+      const titleHitDiff = (b.titleKeywordHits || 0) - (a.titleKeywordHits || 0);
+      if (titleHitDiff !== 0) return titleHitDiff;
+      const kwDiff = (b.keywordHits || 0) - (a.keywordHits || 0);
+      if (kwDiff !== 0) return kwDiff;
+    }
+    const scoreDiff = (b.matchScore || 0) - (a.matchScore || 0);
+    if (scoreDiff !== 0) return scoreDiff;
+    const aTime = a.postedDate ? new Date(a.postedDate).getTime() : 0;
+    const bTime = b.postedDate ? new Date(b.postedDate).getTime() : 0;
+    return bTime - aTime;
+  });
+
+  // Persist ALL discovered/matched jobs into MongoDB (`jobs` + `user_jobs`) BEFORE returning them to the client
+  let storedNew = 0;
+  let updatedCount = 0;
+  let failedCount = 0;
+  const persistedByCanon = new Map();
+
+  if (isDbConnected && userId && classifiedJobs.length > 0) {
+    try {
+      const toPersist = classifiedJobs.slice(0, 120).map((j) => ({
+        title: j.title,
+        company: j.company,
+        location: j.location,
+        description: j.description || j.jdText || '',
+        link: j.canonicalUrl || j.link,
+        postedDate: j.postedDate,
+        salaryRangeText: j.salaryRangeText,
+        employmentType: j.employmentType || j.jobType,
+        remoteType: j.workMode === 'remote' || j.workMode === 'hybrid' || j.workMode === 'onsite' ? j.workMode : undefined,
+        source: j.platform || 'quick_search',
+        eligibility: j.eligibility,
+        scam: j.scam,
+        govtDetails: j.govtDetails,
+      }));
+      const batchResult = await saveJobsBatch(toPersist, {
+        sourceName: 'quick_search',
+        now: new Date(),
+      });
+      storedNew = batchResult.created || 0;
+      updatedCount = batchResult.updated || 0;
+      failedCount = batchResult.failed || 0;
+
+      const byCanon = new Map();
+      const byNormTitle = new Map();
+      for (const pub of batchResult.jobs || []) {
+        if (pub.canonicalUrl) byCanon.set(pub.canonicalUrl, pub);
+        byNormTitle.set(`${String(pub.company || '').toLowerCase()}|${pub.title?.toLowerCase() || ''}`, pub);
+      }
+
+      for (const j of classifiedJobs.slice(0, 120)) {
+        const pub =
+          byCanon.get(j.canonicalUrl) ||
+          byNormTitle.get(`${String(j.company || '').toLowerCase()}|${String(j.title || '').toLowerCase()}`);
+        if (!pub?._id) continue;
+        const uj = await upsertUserJobForSharedJob({
+          userId,
+          jobId: pub._id,
+          matchScore: j.matchScore || 0,
+          verdict: String(j.verdict || 'maybe').toLowerCase(),
+          scoreBreakdown: {},
+          whyMatched: (j.matchedSkills || []).length > 0 ? `Skills matched: ${j.matchedSkills.join(', ')}` : '',
+          whatsMissing: '',
+          locationTier: j.locationTier,
+          preferredCityRank: j.preferredCityRank,
+          eligibilityStatus: j.eligibilityStatus,
+          eligibilityReason: j.eligibilityReason,
+          timezoneRequirement: j.timezoneRequirement,
+          scamFlagged: Boolean(pub.scam?.isFlagged || j.scamFlagged),
+          fresherFriendly: Boolean(pub.indiaMeta?.fresherFriendly),
+          isGovernment: Boolean(pub.govtDetails?.isGovernment),
+          hasSalary: Boolean(pub.salary?.min != null || pub.salary?.max != null),
+          source: j.platform || 'quick_search',
+        });
+        if (uj?._id) {
+          persistedByCanon.set(j.canonicalUrl, String(uj._id));
+        }
+      }
+    } catch (err) {
+      logger.error({ userId: String(userId), err: err.message }, '[quickSearch] Persistence error');
+      failedCount += 1;
+    }
+  }
+
+  const visibleJobs = (includeExcluded
+    ? classifiedJobs
+    : classifiedJobs.filter((j) => j.locationTier !== 4)
+  ).filter((j) => !j.scamFlagged);
+
   const groupedByPlatform = new Map();
-  for (const job of jobs) {
+  for (const job of visibleJobs) {
     const key = job.platform || 'other';
     if (!groupedByPlatform.has(key)) groupedByPlatform.set(key, []);
-    groupedByPlatform.get(key).push(job);
+    groupedByPlatform.get(key).push(
+      persistedByCanon.has(job.canonicalUrl)
+        ? { ...job, _id: persistedByCanon.get(job.canonicalUrl), isNewUnseen: true }
+        : job
+    );
   }
 
   const diversified = [];
@@ -1591,6 +2070,10 @@ export async function quickSearchPublicJobs({
   }
 
   diversified.sort((a, b) => {
+    const tierDiff = (a.locationTier || 2) - (b.locationTier || 2);
+    if (tierDiff !== 0) return tierDiff;
+    const cityDiff = (a.preferredCityRank ?? 500) - (b.preferredCityRank ?? 500);
+    if (cityDiff !== 0) return cityDiff;
     if (keywords.length > 0) {
       const titleHitDiff = (b.titleKeywordHits || 0) - (a.titleKeywordHits || 0);
       if (titleHitDiff !== 0) return titleHitDiff;
@@ -1607,6 +2090,10 @@ export async function quickSearchPublicJobs({
   return {
     jobs: diversified.slice(0, 60),
     sourceStatuses,
+    persisted: Boolean(isDbConnected && userId),
+    storedNew,
+    updatedCount,
+    failedCount,
     hasProfileOrResume: candidateSignals.hasCandidateContext,
     profileApplied: Boolean(matchProfile && candidateSignals.hasCandidateContext),
   };
@@ -1717,21 +2204,46 @@ export function buildJobBoardSearchLinks({ role = '', city = '', fresher = false
       }`,
     },
     {
-      platform: 'Indeed',
+      platform: 'Indeed India',
       note: fresher
         ? 'Opens last 24h fresher / entry-level search in new tab'
-        : 'Opens last 24h search in new tab',
-      url: `https://www.indeed.com/jobs?q=${encodeURIComponent(indeedRole)}&l=${qCity}&fromage=1`,
+        : 'Opens last 24h India search in new tab',
+      url: `https://in.indeed.com/jobs?q=${encodeURIComponent(indeedRole)}&l=${qCity || 'India'}&fromage=1`,
+    },
+    {
+      platform: 'Glassdoor India',
+      note: 'Opens Glassdoor India jobs search in new tab (no scraping)',
+      url: `https://www.glassdoor.co.in/Job/jobs.htm?sc.keyword=${qRole}`,
+    },
+    {
+      platform: 'Instahyre',
+      note: 'Opens Instahyre skill/location search in new tab (login protected)',
+      url: `https://www.instahyre.com/search-jobs/?search=true&skills=${qRole}&location=${qCity || 'India'}`,
+    },
+    {
+      platform: 'Internshala',
+      note: 'Opens Internshala fresher/internship search in new tab',
+      url: `https://internshala.com/internships/keywords-${encodeURIComponent(cleanRole.toLowerCase())}/`,
+    },
+    {
+      platform: 'Unstop',
+      note: 'Opens Unstop jobs & campus challenges search in new tab',
+      url: `https://unstop.com/jobs?search=${qRole}`,
     },
     {
       platform: 'Wellfound',
-      note: 'Opens Wellfound jobs search in new tab',
+      note: 'Opens Wellfound startup jobs search in new tab',
       url: `https://wellfound.com/jobs?query=${qCombined}`,
     },
     {
       platform: 'X / Twitter',
       note: 'Opens hiring posts search in new tab',
       url: `https://x.com/search?q=${encodeURIComponent(xQuery)}&f=live`,
+    },
+    {
+      platform: 'Employment News (Official Govt)',
+      note: 'Official Government of India employment publication (verify on official portal)',
+      url: 'https://employmentnews.gov.in/',
     },
   ];
 }

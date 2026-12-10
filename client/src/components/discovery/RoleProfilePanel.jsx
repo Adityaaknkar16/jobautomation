@@ -34,6 +34,11 @@ export function RoleProfilePanel({ onProfileUpdated }) {
       experienceMax: rp.experienceMax ?? 3,
       employmentTypes: rp.employmentTypes || ['full_time'],
       locationsText: (rp.locations || []).join(', '),
+      preferredCountriesText: (rp.preferredCountries || ['IN']).join(', '),
+      preferredCitiesText: (rp.preferredCities || []).join(', '),
+      remotePreference: rp.remotePreference || 'india_first',
+      acceptedTimezoneOverlapHours: rp.acceptedTimezoneOverlapHours ?? 3,
+      showVisaRelocationJobs: Boolean(rp.showVisaRelocationJobs),
       remoteFromIndia: rp.remoteFromIndia ?? true,
       allowWorldwideRemote: rp.allowWorldwideRemote ?? true,
       minSalary: rp.minSalary ?? '',
@@ -56,6 +61,11 @@ export function RoleProfilePanel({ onProfileUpdated }) {
     experienceMax: Number(form?.experienceMax || 0),
     employmentTypes: form?.employmentTypes || ['full_time'],
     locations: splitCsv(form?.locationsText),
+    preferredCountries: splitCsv(form?.preferredCountriesText).map((c) => c.toUpperCase()),
+    preferredCities: splitCsv(form?.preferredCitiesText),
+    remotePreference: form?.remotePreference || 'india_first',
+    acceptedTimezoneOverlapHours: Math.max(0, Math.min(12, Number(form?.acceptedTimezoneOverlapHours ?? 3))),
+    showVisaRelocationJobs: Boolean(form?.showVisaRelocationJobs),
     remoteFromIndia: Boolean(form?.remoteFromIndia),
     allowWorldwideRemote: Boolean(form?.allowWorldwideRemote),
     minSalary: form?.minSalary === '' || form?.minSalary === null ? null : Number(form.minSalary),
@@ -71,6 +81,7 @@ export function RoleProfilePanel({ onProfileUpdated }) {
     onSuccess: (res) => {
       queryClient.setQueryData(['role-profile'], res);
       queryClient.invalidateQueries({ queryKey: ['discover', 'inbox'] });
+      queryClient.invalidateQueries({ queryKey: ['jobs', 'inbox'] });
       setMsg({ type: 'success', text: 'Role Profile saved and marked reviewed.' });
       if (onProfileUpdated) onProfileUpdated();
     },
@@ -359,6 +370,63 @@ export function RoleProfilePanel({ onProfileUpdated }) {
           </label>
         </div>
 
+        <div className="grid gap-4 rounded-xl border border-indigo-200/70 bg-indigo-50/40 p-4 sm:grid-cols-2 lg:grid-cols-4 dark:border-indigo-900/50 dark:bg-indigo-950/20">
+          <label className="block">
+            <span className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300">
+              Preferred Countries (ISO order)
+            </span>
+            <input
+              type="text"
+              value={form.preferredCountriesText}
+              onChange={(e) => setForm((p) => ({ ...p, preferredCountriesText: e.target.value }))}
+              placeholder="IN, SG, AE"
+              className="input-field text-xs"
+            />
+          </label>
+          <label className="block">
+            <span className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300">
+              Preferred Cities (ranked priority)
+            </span>
+            <input
+              type="text"
+              value={form.preferredCitiesText}
+              onChange={(e) => setForm((p) => ({ ...p, preferredCitiesText: e.target.value }))}
+              placeholder="Bengaluru, Pune, Hyderabad, Mumbai"
+              className="input-field text-xs"
+            />
+          </label>
+          <label className="block">
+            <span className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300">
+              Remote Priority Mode
+            </span>
+            <select
+              value={form.remotePreference}
+              onChange={(e) => setForm((p) => ({ ...p, remotePreference: e.target.value }))}
+              className="input-field text-xs"
+            >
+              <option value="india_first">India-first (India + Remote IN first)</option>
+              <option value="remote_only">Remote only</option>
+              <option value="hybrid_ok">Hybrid &amp; Onsite welcome</option>
+              <option value="any">Any location</option>
+            </select>
+          </label>
+          <label className="block">
+            <span className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300">
+              Min Timezone Overlap (hrs w/ IST)
+            </span>
+            <input
+              type="number"
+              min="0"
+              max="12"
+              value={form.acceptedTimezoneOverlapHours}
+              onChange={(e) =>
+                setForm((p) => ({ ...p, acceptedTimezoneOverlapHours: e.target.value }))
+              }
+              className="input-field text-xs"
+            />
+          </label>
+        </div>
+
         <div className="flex flex-wrap items-center gap-5 text-xs text-slate-700 dark:text-slate-300">
           <label className="inline-flex cursor-pointer items-center gap-2">
             <input
@@ -377,6 +445,15 @@ export function RoleProfilePanel({ onProfileUpdated }) {
               className="h-4 w-4 rounded border-slate-300 text-brand-600"
             />
             <span>Include Worldwide Remote roles</span>
+          </label>
+          <label className="inline-flex cursor-pointer items-center gap-2">
+            <input
+              type="checkbox"
+              checked={Boolean(form.showVisaRelocationJobs)}
+              onChange={(e) => setForm((p) => ({ ...p, showVisaRelocationJobs: e.target.checked }))}
+              className="h-4 w-4 rounded border-slate-300 text-brand-600"
+            />
+            <span>Show jobs that need visa or relocation</span>
           </label>
         </div>
       </div>

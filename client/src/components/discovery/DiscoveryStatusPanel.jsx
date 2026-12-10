@@ -16,6 +16,8 @@ export function DiscoveryStatusPanel() {
   const [debugResult, setDebugResult] = useState(null);
   const [testResult, setTestResult] = useState(null);
   const [rawPayloadView, setRawPayloadView] = useState(null);
+  const [sourceFilter, setSourceFilter] = useState('');
+  const [healthFilter, setHealthFilter] = useState('all');
 
   const { data, isLoading, refetch } = useQuery({
     queryKey: ['discover', 'status'],
@@ -50,6 +52,15 @@ export function DiscoveryStatusPanel() {
   });
 
   const sources = data?.sources || [];
+  const filteredSources = sources.filter((s) => {
+    if (healthFilter !== 'all' && s.health !== healthFilter) return false;
+    if (sourceFilter.trim()) {
+      const q = sourceFilter.trim().toLowerCase();
+      return `${s.name} ${s.platform} ${s.companyIdentifier || ''}`.toLowerCase().includes(q);
+    }
+    return true;
+  });
+  const trackedCompaniesCount = data?.trackedCompaniesCount ?? sources.length;
   const events = data?.events || [];
   const recentRuns = data?.recentRuns || [];
   const ingestErrorCount = data?.ingestErrorCount ?? 0;
@@ -161,14 +172,38 @@ export function DiscoveryStatusPanel() {
 
       {/* Per-Source Health Table */}
       <div className="card space-y-3 p-5">
-        <div className="flex items-center justify-between">
-          <h2 className="flex items-center gap-2 text-base font-semibold text-slate-900 dark:text-white">
-            <Activity className="h-4 w-4 text-brand-600" />
-            <span>Source &amp; Company Health ({sources.length})</span>
-          </h2>
-          <button type="button" onClick={() => refetch()} className="btn-secondary text-xs">
-            Refresh Status
-          </button>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="flex items-center gap-2 text-base font-semibold text-slate-900 dark:text-white">
+              <Activity className="h-4 w-4 text-brand-600" />
+              <span>
+                Source &amp; Company Health ({sources.length} user sources · {trackedCompaniesCount} companies tracked)
+              </span>
+            </h2>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              type="search"
+              value={sourceFilter}
+              onChange={(e) => setSourceFilter(e.target.value)}
+              placeholder="Filter company/source..."
+              className="input-field w-44 py-1 text-xs"
+            />
+            <select
+              value={healthFilter}
+              onChange={(e) => setHealthFilter(e.target.value)}
+              className="input-field w-32 py-1 text-xs"
+            >
+              <option value="all">All Health</option>
+              <option value="healthy">Healthy</option>
+              <option value="failing">Failing</option>
+              <option value="disabled">Disabled</option>
+              <option value="idle">Idle</option>
+            </select>
+            <button type="button" onClick={() => refetch()} className="btn-secondary text-xs">
+              Refresh Status
+            </button>
+          </div>
         </div>
 
         {isLoading ? (
@@ -176,7 +211,7 @@ export function DiscoveryStatusPanel() {
         ) : sources.length === 0 ? (
           <p className="text-xs text-slate-500">No configured sources yet.</p>
         ) : (
-          <div className="overflow-x-auto">
+          <div className="max-h-[420px] overflow-x-auto overflow-y-auto">
             <table className="w-full text-left text-xs">
               <thead>
                 <tr className="border-b border-slate-200 text-slate-500 dark:border-slate-800">
@@ -185,11 +220,11 @@ export function DiscoveryStatusPanel() {
                   <th className="py-2 pr-3 font-medium">Found / New / Upd / Closed</th>
                   <th className="py-2 pr-3 font-medium">Last Error / Reason</th>
                   <th className="py-2 pr-3 font-medium">Raw Debug (7d)</th>
-                  <th className="py-2 font-medium">Test</th>
+                  <th className="py-2 font-medium">Test now</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-                {sources.map((s) => (
+                {filteredSources.slice(0, 100).map((s) => (
                   <tr key={s._id}>
                     <td className="py-2.5 pr-3">
                       <p className="font-medium text-slate-900 dark:text-white">{s.name}</p>
@@ -260,7 +295,7 @@ export function DiscoveryStatusPanel() {
                         className="btn-secondary px-2 py-1 text-[11px]"
                       >
                         <Play className="h-3 w-3" />
-                        <span>Test</span>
+                        <span>Test now</span>
                       </button>
                     </td>
                   </tr>

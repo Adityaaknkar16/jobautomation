@@ -63,7 +63,70 @@ export const FORBIDDEN_SCRAPE_DOMAINS = [
   'wellfound.com',
   'angel.co',
   'instahyre.com',
+  'internshala.com',
+  'unstop.com',
+  'hirist.tech',
+  'hirist.com',
+  'cutshort.io',
+  'shine.com',
+  'foundit.in',
+  'monsterindia.com',
+  'sarkariresult.com',
+  'freejobalert.com',
+  'sarkariexam.com',
+  'sarkarinaukri.com',
+  'sarkari-naukri.info',
 ];
+
+export const THIRD_PARTY_SARKARI_BLOG_HOSTS = [
+  'sarkariresult.com',
+  'freejobalert.com',
+  'sarkariexam.com',
+  'sarkarinaukri.com',
+  'sarkari-naukri.info',
+];
+
+export function isOfficialIndianGovtHost(hostnameOrUrl = '') {
+  let hostname = String(hostnameOrUrl || '').trim().toLowerCase();
+  if (hostname.includes('://')) {
+    try {
+      hostname = new URL(hostname).hostname.toLowerCase();
+    } catch {
+      return false;
+    }
+  }
+  hostname = hostname.replace(/^\[|\]$/g, '');
+  if (!hostname) return false;
+  if (
+    hostname.endsWith('.gov.in') ||
+    hostname.endsWith('.nic.in') ||
+    hostname.endsWith('.ac.in') ||
+    hostname === 'ibps.in' ||
+    hostname.endsWith('.ibps.in') ||
+    hostname === 'employmentnews.gov.in'
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function isThirdPartySarkariBlog(hostnameOrUrl = '') {
+  let hostname = String(hostnameOrUrl || '').trim().toLowerCase();
+  if (hostname.includes('://')) {
+    try {
+      hostname = new URL(hostname).hostname.toLowerCase();
+    } catch {
+      return false;
+    }
+  }
+  hostname = hostname.replace(/^\[|\]$/g, '');
+  if (!hostname) return false;
+  if (isOfficialIndianGovtHost(hostname)) return false;
+  return (
+    THIRD_PARTY_SARKARI_BLOG_HOSTS.some((d) => hostname === d || hostname.endsWith(`.${d}`)) ||
+    /\bsarkari/i.test(hostname)
+  );
+}
 
 export function isForbiddenJobHost(hostnameOrUrl = '') {
   let hostname = String(hostnameOrUrl || '').trim().toLowerCase();
@@ -76,6 +139,7 @@ export function isForbiddenJobHost(hostnameOrUrl = '') {
   }
   hostname = hostname.replace(/^\[|\]$/g, '');
   if (!hostname) return false;
+  if (isThirdPartySarkariBlog(hostname)) return true;
   return FORBIDDEN_SCRAPE_DOMAINS.some(
     (domain) => hostname === domain || hostname.endsWith(`.${domain}`)
   );

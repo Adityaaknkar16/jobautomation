@@ -4,9 +4,14 @@ import { ensureStorageIndexes } from './services/storage/ensureIndexes.js';
 import { createApp } from './app.js';
 
 async function bootstrap() {
-  await connectDB(env.mongodbUri);
+  if (!process.env.MONGODB_URI && !env.mongodbUri) {
+    throw new Error('MONGODB_URI environment variable is required.');
+  }
+  const conn = await connectDB(env.mongodbUri);
   await ensureStorageIndexes();
-  console.log(`[db] Connected to MongoDB & ensured storage indexes`);
+  console.log(
+    `[db] Connected to MongoDB database "${conn.name || 'unknown'}" (host: ${conn.host || 'unknown'}) & ensured storage indexes`
+  );
 
   const app = createApp();
   const server = app.listen(env.port, () => {

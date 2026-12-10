@@ -1,12 +1,14 @@
 import mongoose from 'mongoose';
 import { Company } from '../../models/Company.js';
 import { DiscoveryRun } from '../../models/DiscoveryRun.js';
+import { DiscoveryUserRun } from '../../models/DiscoveryUserRun.js';
 import { IngestError } from '../../models/IngestError.js';
 import { Job } from '../../models/Job.js';
 import { JobVersion } from '../../models/JobVersion.js';
 import { ManualJob } from '../../models/ManualJob.js';
 import { PublicJob } from '../../models/PublicJob.js';
 import { RawPayload } from '../../models/RawPayload.js';
+import { SourceRegistry } from '../../models/SourceRegistry.js';
 import { UserJob } from '../../models/UserJob.js';
 import { computeJobFingerprint } from './saveJobService.js';
 
@@ -15,10 +17,12 @@ const STORAGE_MODELS = [
   JobVersion,
   Company,
   DiscoveryRun,
+  DiscoveryUserRun,
   UserJob,
   ManualJob,
   RawPayload,
   IngestError,
+  SourceRegistry,
 ];
 
 const LEGACY_JOB_INDEX_NAMES = new Set([

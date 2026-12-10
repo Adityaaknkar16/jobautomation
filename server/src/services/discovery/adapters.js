@@ -10,6 +10,8 @@ import {
   parseRssOrAtomFeed,
   parseSitemapXml,
 } from './extractors.js';
+import { isJsOnlySpaWithoutStructuredData } from './complianceGate.js';
+import { fetchOfficialGovernmentSource } from './governmentAdapter.js';
 import { normalizeRawJob, stripHtmlTags } from './normalizer.js';
 
 export const ALLOWED_ATS_AND_FEED_HOSTS = [
@@ -41,9 +43,19 @@ export const ALLOWED_ATS_AND_FEED_HOSTS = [
   'www.himalayas.app',
   'www.workingnomads.com',
   'workingnomads.com',
+  '.gov.in',
+  '.nic.in',
+  '.ac.in',
+  'ibps.in',
+  'www.ibps.in',
 ];
 
 export const AGGREGATOR_ATTRIBUTIONS = {
+  government: {
+    name: 'Official India Govt Portal',
+    attributionText: 'Official Government Source — Verify on the official site before applying',
+    attributionUrl: 'https://employmentnews.gov.in',
+  },
   adzuna: {
     name: 'Adzuna',
     attributionText: 'Data powered by Adzuna',
@@ -809,8 +821,15 @@ export const DISCOVERY_ADAPTERS = {
       }
     }
 
+    const lastRunMs = source?.lastRunAt ? new Date(source.lastRunAt).getTime() : 0;
+    const changedUrls = urls.filter((entry) => {
+      if (!lastRunMs || !entry.lastmod) return true;
+      const modMs = new Date(entry.lastmod).getTime();
+      return !Number.isFinite(modMs) || modMs >= lastRunMs;
+    });
+
     const jobs = [];
-    for (const entry of urls.slice(0, 12)) {
+    for (const entry of changedUrls.slice(0, 12)) {
       try {
         const pageRes = await politeFetch(entry.loc, { ...ctx, allowedHosts: [] });
         if (!pageRes?.text) continue;
@@ -866,6 +885,17 @@ export const DISCOVERY_ADAPTERS = {
         });
         if (rssJobs.length > 0) return { jobs: rssJobs, rawStatus: feedRes.status, notModified: false };
       }
+    }
+
+    if (isJsOnlySpaWithoutStructuredData(html, pageUrl)) {
+      return {
+        jobs: [],
+        rawStatus: res.status,
+        notModified: false,
+        manualLinksOnly: true,
+        skippedReason:
+          'JavaScript SPA without structured JSON-LD, ATS API, RSS feed, or sitemap; marked manual links only',
+      };
     }
 
     if (ctx.userId && ctx.userDek) {
@@ -1111,6 +1141,10 @@ export const DISCOVERY_ADAPTERS = {
       rawStatus: res.status,
       notModified: false,
     };
+  },
+
+  async government(source, ctx) {
+    return fetchOfficialGovernmentSource(source, ctx);
   },
 };
 

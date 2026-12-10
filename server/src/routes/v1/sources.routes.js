@@ -1,7 +1,14 @@
 import express from 'express';
 import mongoose from 'mongoose';
 import { z } from 'zod';
+import { Company } from '../../models/Company.js';
 import { Source, SOURCE_PLATFORMS } from '../../models/Source.js';
+import { BUNDLED_300_COMPANIES } from '../../services/discovery/starterCompanies.js';
+import {
+  auditAndRegisterIndiaSource,
+  buildManualSearchLinkForHost,
+} from '../../services/discovery/complianceGate.js';
+import { isForbiddenJobHost } from '../../utils/ssrf.js';
 import { DiscoveredJob } from '../../models/DiscoveredJob.js';
 import { requireAuth } from '../../middleware/auth.js';
 import { validate } from '../../middleware/validate.js';
@@ -65,10 +72,14 @@ router.get(
 router.get(
   '/',
   asyncHandler(async (req, res) => {
-    const sources = await Source.find({ userId: req.user.id })
-      .sort({ updatedAt: -1 })
-      .lean();
-    return sendSuccess(res, { sources });
+    const [sources, trackedCompaniesCount] = await Promise.all([
+      Source.find({ userId: req.user.id }).sort({ updatedAt: -1 }).lean(),
+      Company.countDocuments({ isActive: true }).catch(() => BUNDLED_300_COMPANIES.length),
+    ]);
+    return sendSuccess(res, {
+      sources,
+      trackedCompaniesCount: Math.max(trackedCompaniesCount || 0, BUNDLED_300_COMPANIES.length),
+    });
   })
 );
 
@@ -141,10 +152,18 @@ router.post(
       'recruitee',
       'teamtailor',
       'personio',
+      'government',
     ].includes(resolved.platform);
     if (needsSlug && !cleanedSlug) {
       throw ApiError.badRequest(
         `Company board identifier, slug, or career URL is required for ${resolved.platform}.`
+      );
+    }
+    if (isForbiddenJobHost(cleanedSlug)) {
+      throw ApiError.forbidden(
+        'Automated crawling of this host is prohibited by compliance policy. Use Safe Search Links instead.',
+        'FORBIDDEN_SOURCE_DOMAIN',
+        { searchLink: buildManualSearchLinkForHost(cleanedSlug) }
       );
     }
 
@@ -156,6 +175,14 @@ router.post(
       companyIdentifier: cleanedSlug,
       origin: 'manual',
     });
+    await auditAndRegisterIndiaSource({
+      name: resolved.name,
+      url: /^https?:\/\//i.test(cleanedSlug) ? cleanedSlug : '',
+      platform: resolved.platform,
+      companyIdentifier: cleanedSlug,
+      sourceType: resolved.platform === 'government' ? 'government' : 'indian_employer',
+      addedBy: 'user',
+    }).catch(() => {});
     return sendSuccess(res, { source }, 201);
   })
 );
@@ -164,8 +191,17 @@ router.patch(
   '/:id',
   validate({ params: idParamSchema, body: sourcePatchSchema }),
   asyncHandler(async (req, res) => {
+    const existing = await Source.findOne({ _id: req.params.id, userId: req.user.id }).lean();
+    if (!existing) throw ApiError.notFound('Source not found.');
     const updates = { ...req.body };
     if (updates.companyIdentifier !== undefined) {
+      if (isForbiddenJobHost(updates.companyIdentifier)) {
+        throw ApiError.forbidden(
+          'Automated crawling of this host is blocked by compliance policy.',
+          'FORBIDDEN_SOURCE_DOMAIN',
+          { searchLink: buildManualSearchLinkForHost(updates.companyIdentifier) }
+        );
+      }
       updates.companyIdentifier = normalizeCompanySlug(updates.companyIdentifier || '', updates.platform);
     }
     if (updates.enabled === true) {

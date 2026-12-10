@@ -178,6 +178,11 @@ export function buildDraftRoleProfileFromData({
   const isIndia =
     !profile?.country || /india/i.test(String(profile.country || '')) || locs.has('India');
 
+  const preferredCities = Array.from(locs).filter(
+    (l) => !/^(?:remote|india|worldwide|hybrid|anywhere)$/i.test(l)
+  );
+  const preferredCountries = isIndia ? ['IN'] : [];
+
   return {
     targetTitles: inferredTitles,
     titleSynonyms: expandDeterministicTitleSynonyms(inferredTitles),
@@ -188,6 +193,11 @@ export function buildDraftRoleProfileFromData({
     experienceMax,
     employmentTypes: isFresher ? ['full_time', 'internship'] : ['full_time'],
     locations: Array.from(locs),
+    preferredCountries,
+    preferredCities,
+    remotePreference: 'any',
+    acceptedTimezoneOverlapHours: 4,
+    showVisaRelocationJobs: false,
     remoteFromIndia: isIndia,
     allowWorldwideRemote: true,
     minSalary: dealbreakers?.minSalaryAnnual || null,

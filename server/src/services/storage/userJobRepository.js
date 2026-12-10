@@ -11,6 +11,7 @@ import {
   encryptJsonEnvelope,
 } from '../../utils/encryption.js';
 import { computeCanonicalUrlHash } from '../duplicateDetector.js';
+import { classifyJobLocationTier } from '../discovery/locationEligibility.js';
 import { normalizeRawJobForPublicStorage, rawJobIngestSchema } from './saveJobService.js';
 
 function toObjectIdIfValid(id) {
@@ -54,6 +55,7 @@ export function serializePublicJobForClient(jobDoc, { includeDescription = false
     lastSeenAt: jobDoc.lastSeenAt || null,
     status: jobDoc.status || 'open',
     quality: jobDoc.quality || { flags: [], ghostRisk: 0, completeness: 0 },
+    eligibility: jobDoc.eligibility || null,
     sourceNames,
     sourceCount: Array.isArray(jobDoc.sources) ? jobDoc.sources.length : sourceNames.length,
     ...(includeDescription ? { descriptionText: jobDoc.descriptionText || '' } : {}),
@@ -123,6 +125,16 @@ export async function upsertUserJobForSharedJob({
   whyMatched = [],
   whatsMissing = [],
   source = 'discovery',
+  locationTier = 2,
+  preferredCityRank = 500,
+  eligibilityStatus = 'eligible',
+  eligibilityReason = '',
+  timezoneRequirement = '',
+  scamFlagged = false,
+  fresherFriendly = false,
+  isGovernment = false,
+  hasSalary = false,
+  markSeen = false,
   now = new Date(),
 }) {
   const uid = toObjectIdIfValid(userId);
@@ -131,6 +143,12 @@ export async function upsertUserJobForSharedJob({
   const normalizedVerdict = ['yes', 'maybe', 'no'].includes(String(verdict || '').toLowerCase())
     ? String(verdict).toLowerCase()
     : 'maybe';
+
+  const safeTier = Math.max(1, Math.min(4, Number(locationTier) || 2));
+  const safeCityRank = Math.max(0, Math.min(999, Number(preferredCityRank) ?? 500));
+  const safeEligStatus = ['eligible', 'timezone_mismatch', 'excluded'].includes(eligibilityStatus)
+    ? eligibilityStatus
+    : 'eligible';
 
   const existing = await UserJob.findOne({ userId: uid, jobId: jid }).lean();
   if (existing) {
@@ -143,6 +161,15 @@ export async function upsertUserJobForSharedJob({
           scoreBreakdown,
           whyMatched,
           whatsMissing,
+          locationTier: safeTier,
+          preferredCityRank: safeCityRank,
+          eligibilityStatus: safeEligStatus,
+          eligibilityReason: String(eligibilityReason || '').slice(0, 240),
+          timezoneRequirement: String(timezoneRequirement || '').slice(0, 120),
+          scamFlagged: Boolean(scamFlagged),
+          fresherFriendly: Boolean(fresherFriendly),
+          isGovernment: Boolean(isGovernment),
+          hasSalary: Boolean(hasSalary),
         },
       }
     );
@@ -160,6 +187,16 @@ export async function upsertUserJobForSharedJob({
       scoreBreakdown,
       whyMatched,
       whatsMissing,
+      locationTier: safeTier,
+      preferredCityRank: safeCityRank,
+      eligibilityStatus: safeEligStatus,
+      eligibilityReason: String(eligibilityReason || '').slice(0, 240),
+      timezoneRequirement: String(timezoneRequirement || '').slice(0, 120),
+      scamFlagged: Boolean(scamFlagged),
+      fresherFriendly: Boolean(fresherFriendly),
+      isGovernment: Boolean(isGovernment),
+      hasSalary: Boolean(hasSalary),
+      seenAt: markSeen ? now : null,
       source,
       events: [{ type: 'discovered', at: now, from: '', to: 'new', note: `Matched via ${source}` }],
       schemaVersion: 1,
@@ -176,6 +213,11 @@ export async function upsertUserJobForSharedJob({
             scoreBreakdown,
             whyMatched,
             whatsMissing,
+            locationTier: safeTier,
+            preferredCityRank: safeCityRank,
+            eligibilityStatus: safeEligStatus,
+            eligibilityReason: String(eligibilityReason || '').slice(0, 240),
+            timezoneRequirement: String(timezoneRequirement || '').slice(0, 120),
           },
         }
       );
@@ -195,30 +237,64 @@ export async function listUserInboxCursor({
   status = 'new',
   statuses = null,
   minScore = 0,
+  tier = 'all',
+  includeExcluded = false,
   remoteType = '',
   country = '',
   city = '',
+  state = '',
+  platform = '',
+  jobType = '',
+  fresherFriendly = false,
+  hasSalary = false,
+  sector = 'all',
+  includeScam = false,
+  postedWithin = '',
   jobStatus = 'open',
   search = '',
+  sortMode = 'priority',
   cursorScore = null,
   cursorId = null,
+  page = 1,
   limit = 30,
   includePrivateListFields = false,
 } = {}) {
   const uid = toObjectIdIfValid(userId);
   const safeLimit = Math.max(1, Math.min(100, Number(limit) || 30));
+  const safePage = Math.max(1, Number(page) || 1);
 
-  const matchStage = { userId: uid };
+  const baseMatch = { userId: uid };
   if (Array.isArray(statuses) && statuses.length > 0) {
-    matchStage.status = { $in: statuses };
+    baseMatch.status = { $in: statuses };
   } else if (status && status !== 'all') {
-    matchStage.status = status;
+    baseMatch.status = status;
   }
   if (Number(minScore) > 0) {
-    matchStage.matchScore = { $gte: Number(minScore) };
+    baseMatch.matchScore = { $gte: Number(minScore) };
+  }
+  if (!includeScam) {
+    baseMatch.$or = [{ scamFlagged: { $ne: true } }, { scamUnhidden: true }];
   }
 
-  if (cursorScore !== null && cursorScore !== undefined && cursorId && mongoose.isValidObjectId(cursorId)) {
+  const tierMatch = { ...baseMatch };
+  const normalizedTier = String(tier || 'all').toLowerCase();
+  if (normalizedTier === '1' || normalizedTier === '2' || normalizedTier === '3') {
+    tierMatch.locationTier = Number(normalizedTier);
+  } else if (normalizedTier === 'excluded' || normalizedTier === '4') {
+    tierMatch.locationTier = 4;
+  } else if (!includeExcluded) {
+    tierMatch.locationTier = { $ne: 4 };
+  }
+
+  const matchStage = { ...tierMatch };
+  const usingCursor =
+    sortMode === 'match' &&
+    cursorScore !== null &&
+    cursorScore !== undefined &&
+    cursorId &&
+    mongoose.isValidObjectId(cursorId);
+
+  if (usingCursor) {
     const cScore = Number(cursorScore);
     const cId = new mongoose.Types.ObjectId(String(cursorId));
     matchStage.$or = [
@@ -227,9 +303,7 @@ export async function listUserInboxCursor({
     ];
   }
 
-  const pipeline = [
-    { $match: matchStage },
-    { $sort: { matchScore: -1, _id: -1 } },
+  const lookupStages = [
     {
       $lookup: {
         from: 'jobs',
@@ -256,6 +330,10 @@ export async function listUserInboxCursor({
               lastSeenAt: 1,
               status: 1,
               quality: 1,
+              eligibility: 1,
+              indiaMeta: 1,
+              govtDetails: 1,
+              scam: 1,
               sourceNames: '$sources.name',
               sourceCount: { $size: { $ifNull: ['$sources', []] } },
             },
@@ -293,6 +371,19 @@ export async function listUserInboxCursor({
       $addFields: {
         publicJob: { $arrayElemAt: ['$sharedJobArr', 0] },
         manualJob: { $arrayElemAt: ['$manualJobArr', 0] },
+        postedSort: {
+          $ifNull: [
+            { $arrayElemAt: ['$sharedJobArr.postedAt', 0] },
+            {
+              $ifNull: [
+                { $arrayElemAt: ['$manualJobArr.postedAt', 0] },
+                { $ifNull: ['$statusUpdatedAt', '$createdAt'] },
+              ],
+            },
+          ],
+        },
+        effTier: { $ifNull: ['$locationTier', 2] },
+        effCityRank: { $ifNull: ['$preferredCityRank', 500] },
       },
     },
   ];
@@ -300,58 +391,189 @@ export async function listUserInboxCursor({
   const postLookupFilters = [];
   if (jobStatus && jobStatus !== 'all') {
     postLookupFilters.push({
-      $or: [
-        { 'publicJob.status': jobStatus },
-        { 'manualJob.status': jobStatus },
-      ],
+      $or: [{ 'publicJob.status': jobStatus }, { 'manualJob.status': jobStatus }],
     });
   }
   if (remoteType && remoteType !== 'all') {
+    const mappedRemote = remoteType === 'wfo' ? 'onsite' : remoteType;
     postLookupFilters.push({
-      $or: [
-        { 'publicJob.remoteType': remoteType },
-        { 'manualJob.remoteType': remoteType },
-      ],
+      $or: [{ 'publicJob.remoteType': mappedRemote }, { 'manualJob.remoteType': mappedRemote }],
     });
   }
-  if (country) {
+  if (jobType && jobType !== 'all') {
     postLookupFilters.push({
-      $or: [
-        { 'publicJob.locations.country': country.toUpperCase() },
-        { 'manualJob.locations.country': country.toUpperCase() },
-      ],
+      $or: [{ 'publicJob.employmentType': jobType }, { 'manualJob.employmentType': jobType }],
     });
+  }
+  if (country && country !== 'all') {
+    const cc = String(country).toUpperCase();
+    if (cc === 'IN' || cc === 'INDIA') {
+      postLookupFilters.push({
+        $or: [
+          { 'publicJob.locations.country': 'IN' },
+          { 'publicJob.eligibility.countriesAllowed': 'IN' },
+          { 'manualJob.locations.country': 'IN' },
+        ],
+      });
+    } else if (cc === 'WORLDWIDE') {
+      postLookupFilters.push({
+        $or: [
+          { 'publicJob.eligibility.regionsAllowed': 'GLOBAL' },
+          { 'publicJob.remoteType': 'remote' },
+        ],
+      });
+    } else if (cc.length === 2) {
+      postLookupFilters.push({
+        $or: [
+          { 'publicJob.locations.country': cc },
+          { 'publicJob.eligibility.countriesAllowed': cc },
+          { 'manualJob.locations.country': cc },
+        ],
+      });
+    }
   }
   if (city) {
     const cityRx = new RegExp(city.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
     postLookupFilters.push({
-      $or: [
-        { 'publicJob.locations.city': cityRx },
-        { 'manualJob.locations.city': cityRx },
-      ],
+      $or: [{ 'publicJob.locations.city': cityRx }, { 'manualJob.locations.city': cityRx }],
     });
+  }
+  if (platform && platform !== 'all') {
+    const pfRx = new RegExp(`^${platform.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?::|$)`, 'i');
+    postLookupFilters.push({
+      $or: [{ 'publicJob.sourceNames': pfRx }, { source: pfRx }],
+    });
+  }
+  if (postedWithin && postedWithin !== 'all') {
+    const hoursMap = { '24h': 24, '3d': 72, '7d': 168, '30d': 720 };
+    const hrs = hoursMap[postedWithin];
+    if (hrs) {
+      const cutoff = new Date(Date.now() - hrs * 3600000);
+      postLookupFilters.push({ postedSort: { $gte: cutoff } });
+    }
   }
   if (search) {
     const qRx = new RegExp(search.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
     postLookupFilters.push({
       $or: [
         { 'publicJob.title': qRx },
+        { 'publicJob.indiaMeta.originalTitle': qRx },
         { 'publicJob.company': qRx },
+        { 'publicJob.skills': qRx },
         { 'manualJob.title': qRx },
         { 'manualJob.company': qRx },
       ],
     });
   }
-  if (postLookupFilters.length > 0) {
-    pipeline.push({ $match: { $and: postLookupFilters } });
+  if (state) {
+    const stRx = new RegExp(state.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+    postLookupFilters.push({
+      $or: [
+        { 'publicJob.locations.state': stRx },
+        { 'publicJob.indiaMeta.states': stRx },
+      ],
+    });
+  }
+  if (fresherFriendly) {
+    postLookupFilters.push({
+      $or: [
+        { fresherFriendly: true },
+        { 'publicJob.indiaMeta.fresherFriendly': true },
+        { 'publicJob.employmentType': 'internship' },
+      ],
+    });
+  }
+  if (hasSalary) {
+    postLookupFilters.push({
+      $or: [
+        { hasSalary: true },
+        { 'publicJob.salary.min': { $ne: null } },
+        { 'publicJob.salary.max': { $ne: null } },
+      ],
+    });
+  }
+  if (sector === 'government') {
+    postLookupFilters.push({
+      $or: [{ isGovernment: true }, { 'publicJob.govtDetails.isGovernment': true }],
+    });
+  } else if (sector === 'private') {
+    postLookupFilters.push({
+      isGovernment: { $ne: true },
+      'publicJob.govtDetails.isGovernment': { $ne: true },
+    });
   }
 
-  pipeline.push(
-    { $project: { sharedJobArr: 0, manualJobArr: 0 } },
-    { $limit: safeLimit + 1 }
-  );
+  const sortStage =
+    sortMode === 'recent'
+      ? { postedSort: -1, statusUpdatedAt: -1, _id: -1 }
+      : sortMode === 'match'
+        ? { matchScore: -1, effTier: 1, _id: -1 }
+        : { effTier: 1, effCityRank: 1, matchScore: -1, postedSort: -1, _id: -1 };
 
-  const rows = await UserJob.aggregate(pipeline);
+  const skipCount = usingCursor ? 0 : (safePage - 1) * safeLimit;
+
+  const pipeline = [
+    { $match: matchStage },
+    ...lookupStages,
+    ...(postLookupFilters.length > 0 ? [{ $match: { $and: postLookupFilters } }] : []),
+    { $sort: sortStage },
+    { $project: { sharedJobArr: 0, manualJobArr: 0 } },
+    ...(skipCount > 0 ? [{ $skip: skipCount }] : []),
+    { $limit: safeLimit + 1 },
+  ];
+
+  // Aggregate total matching & per-tier counts across the user's status filter (before tier slice)
+  const countPipeline = [
+    { $match: baseMatch },
+    ...lookupStages,
+    ...(postLookupFilters.length > 0 ? [{ $match: { $and: postLookupFilters } }] : []),
+    {
+      $group: {
+        _id: '$effTier',
+        count: { $sum: 1 },
+      },
+    },
+  ];
+
+  const [rows, tierAgg, newUnseenCount, scamHiddenCount] = await Promise.all([
+    UserJob.aggregate(pipeline),
+    UserJob.aggregate(countPipeline),
+    UserJob.countDocuments({
+      userId: uid,
+      status: 'new',
+      seenAt: null,
+      locationTier: { $ne: 4 },
+      scamFlagged: { $ne: true },
+    }).catch(() => 0),
+    UserJob.countDocuments({
+      userId: uid,
+      status: status && status !== 'all' ? status : 'new',
+      scamFlagged: true,
+      scamUnhidden: { $ne: true },
+    }).catch(() => 0),
+  ]);
+
+  const tierCounts = { tier1: 0, tier2: 0, tier3: 0, excluded: 0 };
+  for (const row of tierAgg) {
+    if (row._id === 1) tierCounts.tier1 += row.count;
+    else if (row._id === 2) tierCounts.tier2 += row.count;
+    else if (row._id === 3) tierCounts.tier3 += row.count;
+    else if (row._id === 4) tierCounts.excluded += row.count;
+  }
+
+  const totalMatchingCount =
+    normalizedTier === '1'
+      ? tierCounts.tier1
+      : normalizedTier === '2'
+        ? tierCounts.tier2
+        : normalizedTier === '3'
+          ? tierCounts.tier3
+          : normalizedTier === 'excluded' || normalizedTier === '4'
+            ? tierCounts.excluded
+            : includeExcluded
+              ? tierCounts.tier1 + tierCounts.tier2 + tierCounts.tier3 + tierCounts.excluded
+              : tierCounts.tier1 + tierCounts.tier2 + tierCounts.tier3;
+
   const hasMore = rows.length > safeLimit;
   const pageRows = hasMore ? rows.slice(0, safeLimit) : rows;
 
@@ -367,7 +589,14 @@ export async function listUserInboxCursor({
           companyDomain: job.companyDomain,
           locations: job.locations || [],
           remoteType: job.remoteType || 'unknown',
-          salary: job.salary || { min: null, max: null, currency: null, period: null, isEstimate: false, rawText: '' },
+          salary: job.salary || {
+            min: null,
+            max: null,
+            currency: null,
+            period: null,
+            isEstimate: false,
+            rawText: '',
+          },
           employmentType: job.employmentType || 'unknown',
           seniority: job.seniority || 'unknown',
           experience: job.experience || { minYears: null, maxYears: null },
@@ -376,6 +605,10 @@ export async function listUserInboxCursor({
           postedAt: job.postedAt || null,
           status: job.status || 'open',
           quality: job.quality || { flags: [], ghostRisk: 0, completeness: 0 },
+          eligibility: job.eligibility || null,
+          indiaMeta: job.indiaMeta || null,
+          govtDetails: job.govtDetails || null,
+          scam: job.scam || { isFlagged: false, riskScore: 0, reasons: [], reportedCount: 0 },
           sourceNames: Array.from(new Set(job.sourceNames || [])),
           sourceCount: job.sourceCount || 0,
         }
@@ -386,22 +619,28 @@ export async function listUserInboxCursor({
             company: manual.company,
             locations: manual.locations || [],
             remoteType: manual.remoteType || 'unknown',
-            salary: manual.salary || { min: null, max: null, currency: null, period: null, isEstimate: false, rawText: '' },
+            salary: manual.salary || {
+              min: null,
+              max: null,
+              currency: null,
+              period: null,
+              isEstimate: false,
+              rawText: '',
+            },
             employmentType: manual.employmentType || 'unknown',
             seniority: manual.seniority || 'unknown',
             skills: manual.skills || [],
             applyUrl: userDek && manual.applyUrlEncrypted ? decryptEnvelope(manual.applyUrlEncrypted, userDek) : '',
             postedAt: manual.postedAt || null,
             status: manual.status || 'open',
+            eligibility: null,
             sourceNames: ['manual'],
             sourceCount: 1,
           }
         : null;
 
     const priv =
-      includePrivateListFields && userDek
-        ? decryptUserJobPrivateFields(row, userDek)
-        : undefined;
+      includePrivateListFields && userDek ? decryptUserJobPrivateFields(row, userDek) : undefined;
 
     return {
       _id: row._id,
@@ -417,6 +656,18 @@ export async function listUserInboxCursor({
       whyMatched: row.whyMatched || [],
       whatsMissing: row.whatsMissing || [],
       tags: row.tags || [],
+      locationTier: row.locationTier ?? 2,
+      preferredCityRank: row.preferredCityRank ?? 500,
+      eligibilityStatus: row.eligibilityStatus || 'eligible',
+      eligibilityReason: row.eligibilityReason || '',
+      timezoneRequirement: row.timezoneRequirement || '',
+      scamFlagged: Boolean(row.scamFlagged || baseJob?.scam?.isFlagged),
+      scamUnhidden: Boolean(row.scamUnhidden),
+      fresherFriendly: Boolean(row.fresherFriendly || baseJob?.indiaMeta?.fresherFriendly),
+      isGovernment: Boolean(row.isGovernment || baseJob?.govtDetails?.isGovernment),
+      hasSalary: Boolean(row.hasSalary || baseJob?.salary?.min != null || baseJob?.salary?.max != null),
+      seenAt: row.seenAt || null,
+      isNewUnseen: !row.seenAt,
       appliedAt: row.appliedAt || null,
       source: row.source || 'discovery',
       job: baseJob,
@@ -428,7 +679,18 @@ export async function listUserInboxCursor({
   const nextCursor =
     hasMore && last ? { cursorScore: last.matchScore ?? 0, cursorId: String(last._id) } : null;
 
-  return { items, hasMore, nextCursor };
+  return {
+    items,
+    hasMore,
+    nextCursor,
+    totalCount: totalMatchingCount,
+    page: safePage,
+    limit: safeLimit,
+    totalPages: Math.max(1, Math.ceil(totalMatchingCount / safeLimit)),
+    tierCounts,
+    newSinceLastVisitCount: newUnseenCount,
+    scamCount: scamHiddenCount,
+  };
 }
 
 /**
@@ -659,6 +921,7 @@ export async function createOrLinkManualJob({
     );
 
     const status = input.status === 'applied' ? 'applied' : 'saved';
+    const tierInfo = classifyJobLocationTier({ job: norm });
     const userJobPayload = {
       userId: uid,
       jobId: existingShared ? existingShared._id : null,
@@ -667,6 +930,12 @@ export async function createOrLinkManualJob({
       statusUpdatedAt: now,
       matchScore,
       verdict,
+      locationTier: tierInfo.locationTier,
+      preferredCityRank: tierInfo.preferredCityRank,
+      eligibilityStatus: tierInfo.eligibilityStatus,
+      eligibilityReason: tierInfo.eligibilityReason,
+      timezoneRequirement: tierInfo.timezoneRequirement,
+      seenAt: now,
       source: input.source || 'manual',
       notesEncrypted: notesCipher,
       snapshotEncrypted: snapshotCipher,

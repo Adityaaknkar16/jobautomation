@@ -25,6 +25,7 @@ import { api } from '../lib/api.js';
 import { RoleProfilePanel } from '../components/discovery/RoleProfilePanel.jsx';
 import { DiscoveryStatusPanel } from '../components/discovery/DiscoveryStatusPanel.jsx';
 import { SavedSearchesPanel } from '../components/discovery/SavedSearchesPanel.jsx';
+import { SourceRegistryPanel } from '../components/discovery/SourceRegistryPanel.jsx';
 
 const PLATFORM_OPTIONS = [
   {
@@ -52,6 +53,7 @@ const PLATFORM_OPTIONS = [
   { value: 'recruitee', label: 'Recruitee (Company Board)', needsSlug: true, placeholder: 'e.g. company-slug (or full URL)' },
   { value: 'teamtailor', label: 'Teamtailor (Public RSS Feed)', needsSlug: true, placeholder: 'e.g. company-slug (or RSS URL)' },
   { value: 'personio', label: 'Personio (Public XML Feed)', needsSlug: true, placeholder: 'e.g. company-slug (or XML URL)' },
+  { value: 'government', label: 'Official Indian Govt Portal (.gov.in / .nic.in)', needsSlug: true, placeholder: 'https://upsc.gov.in/whats-new' },
   { value: 'career_page', label: 'Company Career Page (Schema.org / Sitemap)', needsSlug: true, placeholder: 'https://company.com/careers' },
   { value: 'sitemap', label: 'Sitemap XML Jobs Feed', needsSlug: true, placeholder: 'https://company.com/sitemap.xml' },
   { value: 'rss', label: 'Custom RSS / Atom Feed', needsSlug: true, placeholder: 'https://company.com/jobs.rss' },
@@ -102,6 +104,7 @@ const PLATFORM_LABELS = {
   recruitee: 'Recruitee',
   teamtailor: 'Teamtailor',
   personio: 'Personio',
+  government: 'Official Govt Portal',
   career_page: 'Career Page',
   sitemap: 'Sitemap',
   rss: 'RSS / Atom',
@@ -200,6 +203,10 @@ export function DiscoveryPage() {
   const [workModeFilter, setWorkModeFilter] = useState('all');
   const [remoteTypeFilter, setRemoteTypeFilter] = useState('all');
   const [cityFilter, setCityFilter] = useState('');
+  const [stateFilter, setStateFilter] = useState('');
+  const [hasSalaryOnly, setHasSalaryOnly] = useState(false);
+  const [sectorFilter, setSectorFilter] = useState('all');
+  const [includeScam, setIncludeScam] = useState(false);
   const [postedWithinFilter, setPostedWithinFilter] = useState('all');
   const [lifecycleFilter, setLifecycleFilter] = useState('open');
   const [jobTypeFilter, setJobTypeFilter] = useState('all');
@@ -207,10 +214,25 @@ export function DiscoveryPage() {
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [minScoreFilter, setMinScoreFilter] = useState(0);
   const [scoreFilterInitialized, setScoreFilterInitialized] = useState(false);
-  const [sortBy, setSortBy] = useState('match');
+  const [sortBy, setSortBy] = useState('priority');
+  const [tierFilter, setTierFilter] = useState('all');
+  const [includeExcluded, setIncludeExcluded] = useState(false);
+  const [page, setPage] = useState(1);
+  const [activeRunId, setActiveRunId] = useState(null);
+  const [sourceSearchText, setSourceSearchText] = useState('');
   const [expandedJobId, setExpandedJobId] = useState(null);
   const [expandedJobDetails, setExpandedJobDetails] = useState({});
   const [loadingDetailId, setLoadingDetailId] = useState(null);
+
+  const markJobSeen = async (id) => {
+    if (!id) return;
+    try {
+      await api.post(`/discover/inbox/${id}/seen`, {});
+      queryClient.invalidateQueries({ queryKey: ['jobs', 'inbox'] });
+    } catch {
+      // Non-fatal UI enhancement
+    }
+  };
 
   const handleToggleJobDetail = async (job) => {
     const id = job._id;
@@ -219,12 +241,16 @@ export function DiscoveryPage() {
       return;
     }
     setExpandedJobId(id);
+    if (job.isNewUnseen) {
+      markJobSeen(id);
+    }
     if (!job.description && !expandedJobDetails[id]) {
       setLoadingDetailId(id);
       try {
         const res = await api.get(`/discover/inbox/${id}`);
         if (res?.userJob) {
           setExpandedJobDetails((prev) => ({ ...prev, [id]: res.userJob }));
+          queryClient.invalidateQueries({ queryKey: ['jobs', 'inbox'] });
         }
       } catch {
         // Fallback cleanly if detail call is unavailable
@@ -332,45 +358,132 @@ export function DiscoveryPage() {
     }
   }, [profileData?.profile?.isFresher]);
 
+  useEffect(() => {
+    setPage(1);
+  }, [
+    inboxFilter,
+    tierFilter,
+    includeExcluded,
+    platformFilter,
+    regionFilter,
+    workModeFilter,
+    remoteTypeFilter,
+    cityFilter,
+    stateFilter,
+    hasSalaryOnly,
+    sectorFilter,
+    includeScam,
+    postedWithinFilter,
+    lifecycleFilter,
+    jobTypeFilter,
+    minScoreFilter,
+    fresherOnly,
+    sortBy,
+    debouncedSearch,
+  ]);
+
   const { data: sourcesData, isLoading: loadingSources, error: sourcesError } = useQuery({
     queryKey: ['sources'],
     queryFn: () => api.get('/sources'),
   });
 
-  const { data: inboxData, isLoading: loadingInbox, error: inboxError } = useQuery({
+  const {
+    data: inboxData,
+    isLoading: loadingInbox,
+    error: inboxError,
+    refetch: refetchInbox,
+  } = useQuery({
     queryKey: [
-      'discover',
+      'jobs',
       'inbox',
       inboxFilter,
+      tierFilter,
+      includeExcluded,
       platformFilter,
       regionFilter,
       workModeFilter,
       remoteTypeFilter,
       cityFilter,
+      stateFilter,
+      hasSalaryOnly,
+      sectorFilter,
+      includeScam,
       postedWithinFilter,
       lifecycleFilter,
       jobTypeFilter,
       minScoreFilter,
       fresherOnly,
       sortBy,
+      page,
       debouncedSearch,
     ],
     queryFn: () => {
-      const qs = new URLSearchParams({ status: inboxFilter, sort: sortBy });
+      const qs = new URLSearchParams({
+        view: 'inbox',
+        status: inboxFilter,
+        sort: sortBy,
+        page: String(page),
+        limit: '25',
+      });
+      if (tierFilter !== 'all') qs.set('tier', tierFilter);
+      if (includeExcluded) qs.set('includeExcluded', 'true');
       if (platformFilter !== 'all') qs.set('platform', platformFilter);
       if (regionFilter !== 'all') qs.set('region', regionFilter);
       if (workModeFilter !== 'all') qs.set('workMode', workModeFilter);
       if (remoteTypeFilter !== 'all') qs.set('remoteType', remoteTypeFilter);
       if (cityFilter.trim()) qs.set('city', cityFilter.trim());
+      if (stateFilter.trim()) qs.set('state', stateFilter.trim());
+      if (hasSalaryOnly) qs.set('hasSalary', 'true');
+      if (sectorFilter !== 'all') qs.set('sector', sectorFilter);
+      if (includeScam) qs.set('includeScam', 'true');
       if (postedWithinFilter !== 'all') qs.set('postedWithin', postedWithinFilter);
       if (lifecycleFilter !== 'open') qs.set('lifecycleStatus', lifecycleFilter);
       if (jobTypeFilter !== 'all') qs.set('jobType', jobTypeFilter);
       if (minScoreFilter > 0) qs.set('minScore', String(minScoreFilter));
       if (fresherOnly) qs.set('fresher', 'true');
       if (debouncedSearch) qs.set('q', debouncedSearch);
-      return api.get(`/discover/inbox?${qs.toString()}`);
+      return api.get(`/jobs?${qs.toString()}`);
     },
   });
+
+  const { data: activeRunData } = useQuery({
+    queryKey: ['discovery', 'runs', activeRunId],
+    queryFn: () => api.get(`/discovery/runs/${activeRunId}`),
+    enabled: Boolean(activeRunId),
+    refetchInterval: (query) => {
+      const st = query.state.data?.run?.status;
+      return !st || st === 'running' ? 1500 : false;
+    },
+  });
+
+  useEffect(() => {
+    const run = activeRunData?.run;
+    if (!run || !activeRunId) return;
+    if (run.processedSources > 0) {
+      queryClient.invalidateQueries({ queryKey: ['jobs', 'inbox'] });
+      queryClient.invalidateQueries({ queryKey: ['sources'] });
+    }
+    if (run.status && run.status !== 'running') {
+      queryClient.invalidateQueries({ queryKey: ['jobs', 'inbox'] });
+      queryClient.invalidateQueries({ queryKey: ['sources'] });
+      queryClient.invalidateQueries({ queryKey: ['discover', 'status'] });
+      setLastCrawlSummary(run.sourceResults || []);
+      setActiveRunId(null);
+      if (run.status === 'failed') {
+        setMsg({
+          type: 'error',
+          text: run.errorMessage || 'Discovery run failed.',
+        });
+      } else {
+        setMsg({
+          type: 'success',
+          text: `Discovery finished across ${run.processedSources} source(s): fetched ${run.fetchedCount}, matched ${run.matchedCount}, saved +${run.storedNew} new (${run.updatedCount} updated)${
+            run.failedCount > 0 ? ` — ${run.failedCount} failed` : ''
+          }.`,
+        });
+      }
+    }
+  }, [activeRunData, activeRunId, queryClient]);
 
   const { data: searchLinksData, refetch: refetchSearchLinks } = useQuery({
     queryKey: [
@@ -387,7 +500,19 @@ export function DiscoveryPage() {
   });
 
   const sources = sourcesData?.sources || [];
+  const trackedCompaniesCount = sourcesData?.trackedCompaniesCount ?? sources.length;
+  const filteredSourcesList = sources.filter((src) => {
+    if (!sourceSearchText.trim()) return true;
+    const q = sourceSearchText.trim().toLowerCase();
+    return `${src.name} ${src.platform} ${src.companyIdentifier || ''}`.toLowerCase().includes(q);
+  });
   const rawInboxJobs = inboxData?.jobs || [];
+  const tierCounts = inboxData?.tierCounts || { tier1: 0, tier2: 0, tier3: 0, excluded: 0 };
+  const scamCount = inboxData?.scamCount ?? 0;
+  const standingScamNote = inboxData?.standingScamNote || 'A genuine employer never charges a fee for a job.';
+  const lastUpdatedAt = inboxData?.lastUpdatedAt || null;
+  const newSinceLastVisitCount = inboxData?.newSinceLastVisitCount ?? 0;
+  const totalPages = inboxData?.totalPages ?? 1;
   const platformCounts = inboxData?.platformCounts || {};
   const regionCounts = inboxData?.regionCounts || {};
   const workModeCounts = inboxData?.workModeCounts || {};
@@ -418,32 +543,22 @@ export function DiscoveryPage() {
 
   const runDiscoveryMutation = useMutation({
     mutationFn: (opts) => {
-      if (Array.isArray(opts)) return api.post('/discover/run', { sourceIds: opts });
-      return api.post('/discover/run', opts || {});
+      const payload = Array.isArray(opts)
+        ? { sourceIds: opts, includeStarterPresets: false, async: true }
+        : { ...(opts || {}), async: true };
+      return api.post('/discovery/runs', payload);
     },
     onSuccess: (res) => {
-      queryClient.invalidateQueries({ queryKey: ['sources'] });
-      queryClient.invalidateQueries({ queryKey: ['discover', 'inbox'] });
-      const results = res.results || [];
-      setLastCrawlSummary(results);
-      const created = results.reduce((acc, r) => acc + (r.storedNew || 0), 0);
-      const fetchedTotal = results.reduce((acc, r) => acc + (r.fetched || 0), 0);
-      const matchedTotal = results.reduce((acc, r) => acc + (r.matched || 0), 0);
-      const succeeded = results.filter((r) => r.status === 'success').length;
-      const errors = results.filter((r) => r.status === 'error');
-      if (errors.length > 0 && succeeded === 0) {
-        setMsg({
-          type: 'error',
-          text: `Discovery finished with errors (${errors[0].error || 'fetch failed'}).`,
-        });
-      } else {
+      if (res?.run?._id) {
+        setActiveRunId(res.run._id);
         setMsg({
           type: 'success',
-          text: `Discovery ran across ${results.length} source(s) (${succeeded} succeeded${
-            errors.length > 0 ? `, ${errors.length} blocked/failed` : ''
-          }): fetched ${fetchedTotal}, matched ${matchedTotal}, added ${created} new to Inbox.`,
+          text: `Background discovery started across ${res.run.totalSources || 0} source(s). Jobs will appear in your Inbox as each batch saves...`,
         });
+        return;
       }
+      queryClient.invalidateQueries({ queryKey: ['sources'] });
+      queryClient.invalidateQueries({ queryKey: ['jobs', 'inbox'] });
     },
     onError: (err) => setMsg({ type: 'error', text: err.message || 'Discovery run failed.' }),
   });
@@ -451,7 +566,7 @@ export function DiscoveryPage() {
   const rescoreInboxMutation = useMutation({
     mutationFn: () => api.post('/discover/rescore', {}),
     onSuccess: (res) => {
-      queryClient.invalidateQueries({ queryKey: ['discover', 'inbox'] });
+      queryClient.invalidateQueries({ queryKey: ['jobs', 'inbox'] });
       setMsg({
         type: 'success',
         text: `Re-scored ${res?.updatedCount ?? 0} inbox job(s) against your latest Master Resume and Profile skills.`,
@@ -464,15 +579,21 @@ export function DiscoveryPage() {
     mutationFn: (payload) => api.post('/discover/quick-search', payload),
     onSuccess: (res) => {
       setLiveResults(res);
+      setPage(1);
+      queryClient.invalidateQueries({ queryKey: ['jobs', 'inbox'] });
+      queryClient.invalidateQueries({ queryKey: ['discover', 'status'] });
       const okCount = (res.sourceStatuses || []).filter((s) => s.status === 'ok').length;
       const errStatuses = (res.sourceStatuses || []).filter((s) => s.status === 'error');
+      const savedNote = res.persisted
+        ? ` — saved +${res.storedNew ?? 0} new / ${res.updatedCount ?? 0} updated to your Inbox database`
+        : '';
       setMsg({
         type: res.jobs?.length > 0 || okCount > 0 ? 'success' : 'error',
         text:
           res.jobs?.length > 0
             ? `Found ${res.jobs.length} live matching job(s) across ${okCount} public source(s)${
                 res.profileApplied ? ' matched to your resume & profile' : ''
-              }.`
+              }${savedNote}.`
             : errStatuses.length > 0 && okCount === 0
               ? `Live search could not reach public feeds (${errStatuses[0].error}).`
               : quickForm.matchProfile && res.hasProfileOrResume
@@ -567,7 +688,7 @@ export function DiscoveryPage() {
     mutationFn: (id) => api.delete(`/sources/${id}`),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['sources'] });
-      queryClient.invalidateQueries({ queryKey: ['discover', 'inbox'] });
+      queryClient.invalidateQueries({ queryKey: ['jobs', 'inbox'] });
       setMsg({ type: 'success', text: 'Discovery source deleted.' });
     },
     onError: (err) => setMsg({ type: 'error', text: err.message }),
@@ -576,18 +697,52 @@ export function DiscoveryPage() {
   const saveInboxJobMutation = useMutation({
     mutationFn: (id) => api.post(`/discover/inbox/${id}/save`, {}),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['discover', 'inbox'] });
+      queryClient.invalidateQueries({ queryKey: ['jobs', 'inbox'] });
       queryClient.invalidateQueries({ queryKey: ['jobs'] });
       setMsg({ type: 'success', text: 'Job saved to your Tracker (with initial snapshot).' });
     },
     onError: (err) => setMsg({ type: 'error', text: err.message || 'Could not save job.' }),
   });
 
+  const statusInboxMutation = useMutation({
+    mutationFn: ({ id, status }) => api.post(`/discover/inbox/${id}/status`, { status }),
+    onSuccess: (_res, vars) => {
+      queryClient.invalidateQueries({ queryKey: ['jobs', 'inbox'] });
+      queryClient.invalidateQueries({ queryKey: ['jobs'] });
+      const labels = {
+        saved: 'Saved job to Tracker.',
+        applied: 'Marked job as Applied.',
+        dismissed: 'Dismissed job from Inbox.',
+        new: 'Moved job back to New.',
+      };
+      setMsg({ type: 'success', text: labels[vars.status] || 'Updated job status.' });
+    },
+    onError: (err) => setMsg({ type: 'error', text: err.message || 'Could not update status.' }),
+  });
+
   const dismissInboxJobMutation = useMutation({
     mutationFn: (id) => api.post(`/discover/inbox/${id}/dismiss`, {}),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['discover', 'inbox'] });
+      queryClient.invalidateQueries({ queryKey: ['jobs', 'inbox'] });
       setMsg({ type: 'success', text: 'Job dismissed from inbox.' });
+    },
+    onError: (err) => setMsg({ type: 'error', text: err.message }),
+  });
+
+  const unhideScamMutation = useMutation({
+    mutationFn: (id) => api.post(`/discover/inbox/${id}/unhide-scam`, {}),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['jobs', 'inbox'] });
+      setMsg({ type: 'success', text: 'Flagged posting kept visible in your view.' });
+    },
+    onError: (err) => setMsg({ type: 'error', text: err.message }),
+  });
+
+  const reportScamMutation = useMutation({
+    mutationFn: (id) => api.post(`/discover/inbox/${id}/report-scam`, { reason: 'Reported as suspicious/scam by user' }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['jobs', 'inbox'] });
+      setMsg({ type: 'success', text: `Reported and hidden. ${standingScamNote}` });
     },
     onError: (err) => setMsg({ type: 'error', text: err.message }),
   });
@@ -596,7 +751,7 @@ export function DiscoveryPage() {
     mutationFn: ({ ids, action }) => api.post('/discover/inbox/bulk', { ids, action }),
     onSuccess: (res) => {
       setSelectedJobIds([]);
-      queryClient.invalidateQueries({ queryKey: ['discover', 'inbox'] });
+      queryClient.invalidateQueries({ queryKey: ['jobs', 'inbox'] });
       queryClient.invalidateQueries({ queryKey: ['jobs'] });
       setMsg({
         type: 'success',
@@ -625,7 +780,7 @@ export function DiscoveryPage() {
         }));
       }
       if (res?.stored) {
-        queryClient.invalidateQueries({ queryKey: ['discover', 'inbox'] });
+        queryClient.invalidateQueries({ queryKey: ['jobs', 'inbox'] });
       }
       setMsg({
         type: 'success',
@@ -650,7 +805,7 @@ export function DiscoveryPage() {
         return;
       }
       const res = await api.post(`/discover/inbox/${job._id}/save`, {});
-      queryClient.invalidateQueries({ queryKey: ['discover', 'inbox'] });
+      queryClient.invalidateQueries({ queryKey: ['jobs', 'inbox'] });
       queryClient.invalidateQueries({ queryKey: ['jobs'] });
       const targetId = res?.job?._id || res?.discoveredJob?.savedJobId || '';
       navigate(targetId ? `/tailor?jobId=${encodeURIComponent(targetId)}` : '/tailor');
@@ -747,18 +902,55 @@ export function DiscoveryPage() {
                 includeStarterPresets: missingStarterCount > 0 && sources.length <= 1,
               })
             }
-            disabled={runDiscoveryMutation.isPending}
+            disabled={runDiscoveryMutation.isPending || Boolean(activeRunId)}
             className="btn-primary"
           >
             <RefreshCw
-              className={`h-4 w-4 ${runDiscoveryMutation.isPending ? 'animate-spin' : ''}`}
+              className={`h-4 w-4 ${runDiscoveryMutation.isPending || Boolean(activeRunId) ? 'animate-spin' : ''}`}
             />
             <span>
-              {runDiscoveryMutation.isPending ? 'Crawling Public Feeds...' : 'Run Discovery Now'}
+              {activeRunId
+                ? `Discovering (${activeRunData?.run?.processedSources ?? 0}/${activeRunData?.run?.totalSources ?? 0})...`
+                : runDiscoveryMutation.isPending
+                  ? 'Starting Run...'
+                  : 'Run Discovery Now'}
             </span>
           </button>
         </div>
       </div>
+
+      {activeRunId && activeRunData?.run && (
+        <div className="rounded-lg border border-brand-200 bg-brand-50/80 px-4 py-3 text-xs text-brand-900 dark:border-brand-900/50 dark:bg-brand-950/30 dark:text-brand-200">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-semibold">
+              Live Discovery Run in progress: {activeRunData.run.processedSources} /{' '}
+              {activeRunData.run.totalSources} sources processed
+            </span>
+            <span>
+              Fetched {activeRunData.run.fetchedCount ?? 0} · Matched{' '}
+              {activeRunData.run.matchedCount ?? 0} · Saved +{activeRunData.run.storedNew ?? 0} new
+              {activeRunData.run.failedCount > 0 ? ` · ${activeRunData.run.failedCount} failed` : ''}
+            </span>
+          </div>
+          <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-brand-100 dark:bg-brand-900/60">
+            <div
+              className="h-full bg-brand-600 transition-all duration-300"
+              style={{
+                width: `${
+                  activeRunData.run.totalSources > 0
+                    ? Math.min(
+                        100,
+                        Math.round(
+                          (activeRunData.run.processedSources / activeRunData.run.totalSources) * 100
+                        )
+                      )
+                    : 10
+                }%`,
+              }}
+            />
+          </div>
+        </div>
+      )}
 
       {msg.text && (
         <div
@@ -834,6 +1026,8 @@ export function DiscoveryPage() {
               { id: 'remoteok', label: 'RemoteOK' },
               { id: 'weworkremotely', label: 'WeWorkRemotely' },
               { id: 'hn_hiring', label: 'HN Hiring' },
+              { id: 'adzuna', label: 'Adzuna India' },
+              { id: 'jooble', label: 'Jooble' },
             ].map((pf) => {
               const checked = quickForm.platforms.includes(pf.id);
               return (
@@ -883,6 +1077,10 @@ export function DiscoveryPage() {
             <option value="lever">Lever</option>
             <option value="ashby">Ashby</option>
             <option value="workable">Workable</option>
+            <option value="smartrecruiters">SmartRecruiters</option>
+            <option value="recruitee">Recruitee</option>
+            <option value="teamtailor">Teamtailor</option>
+            <option value="personio">Personio</option>
           </select>
           <input
             type="text"
@@ -1099,7 +1297,7 @@ export function DiscoveryPage() {
         {[
           { id: 'inbox', label: `Jobs Inbox (${totalInboxCount})` },
           { id: 'profile', label: 'Role Profile' },
-          { id: 'sources', label: `Sources & Companies (${sources.length})` },
+          { id: 'sources', label: `Sources & Companies (${trackedCompaniesCount})` },
           { id: 'saved_searches', label: 'Saved Searches' },
           { id: 'status', label: 'Status & Debugger' },
           { id: 'search', label: 'Safe Links & Capture' },
@@ -1150,9 +1348,21 @@ export function DiscoveryPage() {
           )}
 
           <div className="card space-y-3 p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2 text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">
+              <span>
+                Last updated:{' '}
+                <strong className="text-slate-700 dark:text-slate-200">
+                  {lastUpdatedAt ? new Date(lastUpdatedAt).toLocaleString() : 'Not run yet'}
+                </strong>
+              </span>
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-brand-50 px-2.5 py-0.5 font-semibold text-brand-700 dark:bg-brand-950/50 dark:text-brand-300">
+                {newSinceLastVisitCount} new since your last visit
+              </span>
+            </div>
+
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex flex-wrap items-center gap-2">
-                {['new', 'saved', 'dismissed', 'all'].map((status) => (
+                {['new', 'saved', 'applied', 'dismissed', 'all'].map((status) => (
                   <button
                     key={status}
                     type="button"
@@ -1211,10 +1421,55 @@ export function DiscoveryPage() {
                   aria-label="Sort inbox jobs"
                   className="input-field w-auto py-1.5 text-xs"
                 >
+                  <option value="priority">Sort: India-First Priority</option>
                   <option value="match">Sort: Best Match %</option>
                   <option value="recent">Sort: Most Recent</option>
                 </select>
               </div>
+            </div>
+
+            {/* India-First Location Priority Tiers */}
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2.5 text-[11px] dark:border-slate-800">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="font-medium text-slate-500 dark:text-slate-400">
+                  Location Priority:
+                </span>
+                {[
+                  { id: 'all', label: 'All Eligible' },
+                  { id: '1', label: `Tier 1 · India (${tierCounts.tier1 || 0})` },
+                  { id: '2', label: `Tier 2 · Worldwide/APAC (${tierCounts.tier2 || 0})` },
+                  { id: '3', label: `Tier 3 · Timezone (${tierCounts.tier3 || 0})` },
+                  ...(includeExcluded
+                    ? [{ id: '4', label: `Excluded (${tierCounts.excluded || 0})` }]
+                    : []),
+                ].map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setTierFilter(opt.id)}
+                    className={`rounded-full px-2.5 py-1 font-medium transition ${
+                      tierFilter === opt.id
+                        ? 'bg-emerald-600 text-white'
+                        : 'bg-slate-100 text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+              <label className="inline-flex cursor-pointer items-center gap-1.5 text-slate-600 dark:text-slate-300">
+                <input
+                  type="checkbox"
+                  checked={includeExcluded}
+                  onChange={(e) => {
+                    const next = e.target.checked;
+                    setIncludeExcluded(next);
+                    if (!next && tierFilter === '4') setTierFilter('all');
+                  }}
+                  className="h-3.5 w-3.5 rounded border-slate-300 text-brand-600"
+                />
+                <span>Show excluded locations ({tierCounts.excluded || 0})</span>
+              </label>
             </div>
 
             <div className="flex flex-wrap items-center gap-3 border-t border-slate-100 pt-2.5 text-[11px] dark:border-slate-800">
@@ -1403,6 +1658,51 @@ export function DiscoveryPage() {
                   className="input-field w-32 py-1 text-[11px]"
                 />
               </div>
+
+              <div className="flex items-center gap-1.5">
+                <span className="font-medium text-slate-500 dark:text-slate-400">State:</span>
+                <input
+                  type="text"
+                  value={stateFilter}
+                  onChange={(e) => setStateFilter(e.target.value)}
+                  placeholder="Maharashtra, Karnataka..."
+                  className="input-field w-32 py-1 text-[11px]"
+                />
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                <span className="font-medium text-slate-500 dark:text-slate-400">Sector:</span>
+                <select
+                  value={sectorFilter}
+                  onChange={(e) => setSectorFilter(e.target.value)}
+                  aria-label="Filter by sector"
+                  className="input-field w-auto py-1 text-[11px]"
+                >
+                  <option value="all">Private &amp; Govt</option>
+                  <option value="private">Private Employers</option>
+                  <option value="government">Official Govt &amp; PSU</option>
+                </select>
+              </div>
+
+              <label className="inline-flex cursor-pointer items-center gap-1.5 text-slate-600 dark:text-slate-300">
+                <input
+                  type="checkbox"
+                  checked={hasSalaryOnly}
+                  onChange={(e) => setHasSalaryOnly(e.target.checked)}
+                  className="h-3.5 w-3.5 rounded border-slate-300 text-brand-600"
+                />
+                <span>Salary known only</span>
+              </label>
+
+              <label className="inline-flex cursor-pointer items-center gap-1.5 text-slate-600 dark:text-slate-300">
+                <input
+                  type="checkbox"
+                  checked={includeScam}
+                  onChange={(e) => setIncludeScam(e.target.checked)}
+                  className="h-3.5 w-3.5 rounded border-slate-300 text-rose-600"
+                />
+                <span>Show flagged/scam ({scamCount})</span>
+              </label>
             </div>
 
             {Object.keys(platformCounts).length > 0 && (
@@ -1443,7 +1743,26 @@ export function DiscoveryPage() {
 
           {loadingInbox ? (
             <div className="card p-8 text-center text-sm text-slate-500 dark:text-slate-400">
-              Loading discovered jobs...
+              Loading discovered jobs from database...
+            </div>
+          ) : inboxFailed ? (
+            <div className="card space-y-3 border-rose-200 bg-rose-50/70 p-8 text-center dark:border-rose-900/50 dark:bg-rose-950/30">
+              <p className="text-sm font-semibold text-rose-800 dark:text-rose-200">
+                Could not load your Jobs Inbox from the server.
+              </p>
+              <p className="text-xs text-rose-700 dark:text-rose-300">
+                {inboxError?.message || 'Network or server error occurred.'}
+              </p>
+              <div className="flex justify-center">
+                <button
+                  type="button"
+                  onClick={() => refetchInbox()}
+                  className="btn-secondary px-4 py-1.5 text-xs"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  <span>Retry</span>
+                </button>
+              </div>
             </div>
           ) : filteredInboxJobs.length === 0 ? (
             <div className="card space-y-3 p-8 text-center">
@@ -1465,11 +1784,17 @@ export function DiscoveryPage() {
                       setMinScoreFilter(0);
                       setFresherOnly(false);
                       setSearchText('');
+                      setTierFilter('all');
+                      setIncludeExcluded(false);
                       setPlatformFilter('all');
                       setRegionFilter('all');
                       setWorkModeFilter('all');
                       setRemoteTypeFilter('all');
                       setCityFilter('');
+                      setStateFilter('');
+                      setHasSalaryOnly(false);
+                      setSectorFilter('all');
+                      setIncludeScam(false);
                       setPostedWithinFilter('all');
                       setLifecycleFilter('open');
                       setJobTypeFilter('all');
@@ -1573,6 +1898,26 @@ export function DiscoveryPage() {
                                 {job.title}
                               </h3>
                             )}
+                            {job.isNewUnseen && (
+                              <span className="rounded bg-emerald-600 px-1.5 py-0.5 text-[10px] font-bold uppercase text-white">
+                                NEW
+                              </span>
+                            )}
+                            {job.locationTier && (
+                              <span
+                                className={`rounded px-2 py-0.5 text-[10px] font-semibold ${
+                                  job.locationTier === 1
+                                    ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-200'
+                                    : job.locationTier === 2
+                                      ? 'bg-teal-100 text-teal-800 dark:bg-teal-950/50 dark:text-teal-200'
+                                      : job.locationTier === 3
+                                        ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/50 dark:text-amber-200'
+                                        : 'bg-rose-100 text-rose-800 dark:bg-rose-950/50 dark:text-rose-200'
+                                }`}
+                              >
+                                {job.tierLabel || `Tier ${job.locationTier}`}
+                              </span>
+                            )}
                             <span className="rounded bg-slate-100 px-2 py-0.5 text-[11px] font-medium uppercase text-slate-600 dark:bg-slate-800 dark:text-slate-300">
                               {PLATFORM_LABELS[job.platform] || job.platform}
                             </span>
@@ -1585,6 +1930,31 @@ export function DiscoveryPage() {
                               </span>
                             )}
                             {renderJobTaxonomyBadges(job)}
+                            {job.isGovernment && (
+                              <span className="rounded bg-indigo-100 px-2 py-0.5 text-[10px] font-bold uppercase text-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-200">
+                                Official Govt
+                              </span>
+                            )}
+                            {job.indiaMeta?.panIndia && (
+                              <span className="rounded bg-orange-100 px-2 py-0.5 text-[10px] font-medium text-orange-800 dark:bg-orange-950/50 dark:text-orange-200">
+                                PAN India
+                              </span>
+                            )}
+                            {job.indiaMeta?.multipleLocations && (
+                              <span className="rounded bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                                Multiple Locations
+                              </span>
+                            )}
+                            {job.indiaMeta?.noticePreference && (
+                              <span className="rounded bg-sky-50 px-2 py-0.5 text-[10px] font-medium text-sky-700 dark:bg-sky-950/40 dark:text-sky-300">
+                                Notice: {job.indiaMeta.noticePreference}
+                              </span>
+                            )}
+                            {job.indiaMeta?.relocationRequired && (
+                              <span className="rounded bg-amber-50 px-2 py-0.5 text-[10px] font-medium text-amber-800 dark:bg-amber-950/40 dark:text-amber-300">
+                                Relocation Required
+                              </span>
+                            )}
                             {job.seniority && job.seniority !== 'unknown' && (
                               <span className="rounded bg-slate-100 px-2 py-0.5 text-[11px] font-medium capitalize text-slate-700 dark:bg-slate-800 dark:text-slate-300">
                                 {job.seniority}
@@ -1618,9 +1988,27 @@ export function DiscoveryPage() {
                               : ''}
                           </p>
 
+                          {job.timezoneRequirement && (
+                            <p className="text-[11px] text-amber-700 dark:text-amber-300">
+                              Timezone requirement: {job.timezoneRequirement}
+                            </p>
+                          )}
+
+                          {job.eligibilityReason && (
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                              {job.eligibilityReason}
+                            </p>
+                          )}
+
                           {job.attribution && (
                             <p className="text-[11px] text-slate-500 dark:text-slate-400">
                               Source attribution: {job.attribution}
+                            </p>
+                          )}
+
+                          {job.indiaMeta?.originalTitle && job.indiaMeta.originalTitle !== job.title && (
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                              Original title: {job.indiaMeta.originalTitle}
                             </p>
                           )}
                         </div>
@@ -1656,6 +2044,82 @@ export function DiscoveryPage() {
                             {reason}
                           </span>
                         ))}
+                      </div>
+                    )}
+
+                    {/* Official Indian Government Notification Box */}
+                    {job.govtDetails?.isGovernment && (
+                      <div className="space-y-1.5 rounded-lg border border-indigo-200 bg-indigo-50/70 p-3 text-xs dark:border-indigo-900/50 dark:bg-indigo-950/25">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-semibold text-indigo-900 dark:text-indigo-200">
+                            Official Government Notification — {job.govtDetails.organization}
+                          </span>
+                          <span className="rounded bg-indigo-600 px-2 py-0.5 text-[10px] font-bold text-white">
+                            Verify on the official site before applying
+                          </span>
+                        </div>
+                        <div className="grid gap-1 text-[11px] text-indigo-900/90 sm:grid-cols-3 dark:text-indigo-200/90">
+                          {job.govtDetails.vacancies && (
+                            <span>Vacancies: <strong>{job.govtDetails.vacancies}</strong></span>
+                          )}
+                          {job.govtDetails.qualification && (
+                            <span>Qualification: <strong>{job.govtDetails.qualification}</strong></span>
+                          )}
+                          {job.govtDetails.ageLimit && (
+                            <span>Age Limit: <strong>{job.govtDetails.ageLimit}</strong></span>
+                          )}
+                          {job.govtDetails.lastDate && (
+                            <span>
+                              Last Date:{' '}
+                              <strong>{new Date(job.govtDetails.lastDate).toLocaleDateString()}</strong>
+                            </span>
+                          )}
+                          {job.govtDetails.fee && (
+                            <span>Fee: <strong>{job.govtDetails.fee}</strong></span>
+                          )}
+                          {isSafeHttpUrl(job.govtDetails.officialNotificationUrl) && (
+                            <a
+                              href={job.govtDetails.officialNotificationUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 font-semibold underline"
+                            >
+                              <span>Official Notification</span>
+                              <ExternalLink className="h-3 w-3" />
+                            </a>
+                          )}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Scam & Quality Protection Warning */}
+                    {job.scamFlagged && (
+                      <div className="space-y-1.5 rounded-lg border border-rose-300 bg-rose-50 p-3 text-xs text-rose-900 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-200">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="flex items-center gap-1.5 font-semibold">
+                            <AlertTriangle className="h-4 w-4 text-rose-600" />
+                            <span>Suspicious / Scam Signs Detected</span>
+                          </span>
+                          {!job.scamUnhidden && (
+                            <button
+                              type="button"
+                              onClick={() => unhideScamMutation.mutate(job._id)}
+                              className="rounded border border-rose-300 bg-white px-2 py-0.5 text-[11px] font-medium text-rose-700 hover:bg-rose-100 dark:border-rose-700 dark:bg-slate-900 dark:text-rose-300"
+                            >
+                              Keep Unhidden
+                            </button>
+                          )}
+                        </div>
+                        {Array.isArray(job.scam?.reasons) && job.scam.reasons.length > 0 && (
+                          <ul className="list-disc space-y-0.5 pl-4 text-[11px]">
+                            {job.scam.reasons.map((r, i) => (
+                              <li key={i}>{r}</li>
+                            ))}
+                          </ul>
+                        )}
+                        <p className="text-[11px] font-semibold text-rose-800 dark:text-rose-300">
+                          {standingScamNote}
+                        </p>
                       </div>
                     )}
 
@@ -1810,6 +2274,9 @@ export function DiscoveryPage() {
                             href={job.link}
                             target="_blank"
                             rel="noopener noreferrer"
+                            onClick={() => {
+                              if (job.isNewUnseen) markJobSeen(job._id);
+                            }}
                             className="btn-secondary px-3 py-1.5 text-xs"
                           >
                             <ExternalLink className="h-3.5 w-3.5" />
@@ -1817,7 +2284,7 @@ export function DiscoveryPage() {
                           </a>
                         )}
 
-                        {job.status !== 'saved' ? (
+                        {job.status !== 'saved' && job.status !== 'applied' ? (
                           <button
                             type="button"
                             onClick={() => saveInboxJobMutation.mutate(job._id)}
@@ -1827,10 +2294,29 @@ export function DiscoveryPage() {
                             <BookmarkPlus className="h-3.5 w-3.5" />
                             <span>Save to Tracker</span>
                           </button>
-                        ) : (
+                        ) : job.status === 'saved' ? (
                           <span className="inline-flex items-center gap-1 rounded-lg bg-emerald-50 px-3 py-1.5 text-xs font-medium text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300">
                             <CheckCircle2 className="h-3.5 w-3.5" />
-                            <span>Saved in Tracker</span>
+                            <span>Saved</span>
+                          </span>
+                        ) : null}
+
+                        {job.status !== 'applied' ? (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              statusInboxMutation.mutate({ id: job._id, status: 'applied' })
+                            }
+                            disabled={statusInboxMutation.isPending}
+                            className="btn-secondary px-3 py-1.5 text-xs text-emerald-700 dark:text-emerald-300"
+                          >
+                            <CheckCircle2 className="h-3.5 w-3.5" />
+                            <span>Mark Applied</span>
+                          </button>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 rounded-lg bg-emerald-100 px-3 py-1.5 text-xs font-semibold text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-200">
+                            <CheckCircle2 className="h-3.5 w-3.5" />
+                            <span>Applied</span>
                           </span>
                         )}
 
@@ -1865,11 +2351,48 @@ export function DiscoveryPage() {
                             <span>Dismiss</span>
                           </button>
                         )}
+
+                        <button
+                          type="button"
+                          onClick={() => reportScamMutation.mutate(job._id)}
+                          disabled={reportScamMutation.isPending}
+                          className="btn-secondary px-2.5 py-1.5 text-xs text-rose-600 dark:text-rose-400"
+                          title={standingScamNote}
+                        >
+                          <AlertTriangle className="h-3.5 w-3.5" />
+                          <span>Report Scam</span>
+                        </button>
                       </div>
                     </div>
                   </div>
                 );
               })}
+
+              {totalPages > 1 && (
+                <div className="flex items-center justify-between rounded-lg border border-slate-200 bg-slate-50 px-4 py-2.5 text-xs dark:border-slate-800 dark:bg-slate-900/60">
+                  <span className="text-slate-600 dark:text-slate-400">
+                    Page {page} of {totalPages} ({totalInboxCount} jobs total)
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={page <= 1}
+                      onClick={() => setPage((p) => Math.max(1, p - 1))}
+                      className="btn-secondary px-3 py-1 text-xs disabled:opacity-50"
+                    >
+                      Previous
+                    </button>
+                    <button
+                      type="button"
+                      disabled={page >= totalPages}
+                      onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                      className="btn-secondary px-3 py-1 text-xs disabled:opacity-50"
+                    >
+                      Next
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -1879,14 +2402,16 @@ export function DiscoveryPage() {
       {activeTab === 'profile' && (
         <RoleProfilePanel
           onProfileUpdated={() => {
-            queryClient.invalidateQueries({ queryKey: ['discover', 'inbox'] });
+            queryClient.invalidateQueries({ queryKey: ['jobs', 'inbox'] });
           }}
         />
       )}
 
       {/* TAB 3: DISCOVERY SOURCES */}
       {activeTab === 'sources' && (
-        <div className="grid gap-6 lg:grid-cols-12">
+        <div className="space-y-6">
+          <SourceRegistryPanel />
+          <div className="grid gap-6 lg:grid-cols-12">
           <form onSubmit={handleCreateSource} className="card space-y-4 p-5 lg:col-span-5">
             <h2 className="flex items-center gap-2 text-base font-semibold text-slate-900 dark:text-white">
               <Plus className="h-4 w-4 text-brand-600" />
@@ -2000,10 +2525,22 @@ export function DiscoveryPage() {
 
           <div className="space-y-3 lg:col-span-7">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="text-base font-semibold text-slate-900 dark:text-white">
-                Configured Sources
-              </h2>
+              <div>
+                <h2 className="text-base font-semibold text-slate-900 dark:text-white">
+                  Configured Sources ({sources.length})
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  {trackedCompaniesCount} companies tracked across 8 ATS boards &amp; public feeds
+                </p>
+              </div>
               <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="search"
+                  value={sourceSearchText}
+                  onChange={(e) => setSourceSearchText(e.target.value)}
+                  placeholder="Filter companies/boards..."
+                  className="input-field w-44 py-1 text-xs"
+                />
                 <button
                   type="button"
                   onClick={() => discoverCompaniesMutation.mutate()}
@@ -2054,7 +2591,7 @@ export function DiscoveryPage() {
                 developer feeds on the left.
               </div>
             ) : (
-              sources.map((src) => (
+              filteredSourcesList.slice(0, 60).map((src) => (
                 <div key={src._id} className="card space-y-2 p-4">
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <div>
@@ -2096,7 +2633,7 @@ export function DiscoveryPage() {
                         className="btn-secondary px-2.5 py-1 text-xs"
                         title="Test this source live and preview first 3 parsed jobs"
                       >
-                        <span>Test</span>
+                        <span>Test now</span>
                       </button>
                       <button
                         type="button"
@@ -2181,6 +2718,7 @@ export function DiscoveryPage() {
             )}
           </div>
         </div>
+      </div>
       )}
 
       {/* TAB 4: SAVED SEARCHES */}
@@ -2195,7 +2733,7 @@ export function DiscoveryPage() {
           <div className="card space-y-4 p-5 lg:col-span-5">
             <div>
               <h2 className="text-base font-semibold text-slate-900 dark:text-white">
-                Deep Search Links (Safe New-Tab Launch)
+                Manual Links Panel (Restricted Sites &amp; Safe New-Tab Launch)
               </h2>
               <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
                 Launch your filtered searches in a new tab and paste promising listings on the

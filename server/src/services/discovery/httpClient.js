@@ -2,15 +2,16 @@ import crypto from 'node:crypto';
 import mongoose from 'mongoose';
 import { env } from '../../config/env.js';
 import { HttpCache } from '../../models/HttpCache.js';
+import { SourceRegistry } from '../../models/SourceRegistry.js';
 import { ApiError } from '../../utils/apiError.js';
-import { safeFetch } from '../../utils/ssrf.js';
+import { isForbiddenJobHost, safeFetch } from '../../utils/ssrf.js';
 
 const ROBOTS_CACHE = new Map();
 const MEMORY_HTTP_CACHE = new Map();
 const HOST_LAST_REQUEST_AT = new Map();
 const HOST_LOCKS = new Map();
 
-const ROBOTS_TTL_MS = 30 * 60 * 1000;
+export const ROBOTS_TTL_MS = 24 * 60 * 60 * 1000; // Refresh robots.txt daily (24h)
 export const DEFAULT_HOST_RATE_LIMIT_MS = 2000; // 1 req per 2 seconds default
 
 export function clearHttpCaches() {
@@ -167,28 +168,55 @@ export async function checkRobotsPolicy(
   if (cached && cached.expiresAt > Date.now()) {
     robotsTxt = cached.text;
   } else {
-    try {
-      const res = await runWithHostThrottle(
-        parsed.hostname,
-        rateLimitMs,
-        () =>
-          fetchImpl(`${origin}/robots.txt`, {
-            allowedHosts,
-            timeoutMs: 5000,
-            maxBytes: 256 * 1024,
-            maxRedirects: 3,
-            headers: { 'User-Agent': userAgent },
-          }),
-        sleepImpl
-      );
-      robotsTxt = res.ok ? res.text || '' : '';
-    } catch (err) {
-      if (err instanceof ApiError && (err.code?.startsWith('SSRF_') || err.code === 'FORBIDDEN_SOURCE_DOMAIN')) {
-        throw err;
+    let loadedFromDb = false;
+    const robotsKeyUrl = `${origin}/robots.txt#cache`;
+    if (mongoose.connection?.readyState === 1) {
+      const dbCached = await HttpCache.findOne({ urlHash: hashUrl(robotsKeyUrl) }).lean().catch(() => null);
+      if (dbCached && dbCached.lastCheckedAt && Date.now() - new Date(dbCached.lastCheckedAt).getTime() < ROBOTS_TTL_MS) {
+        robotsTxt = dbCached.etag || '';
+        ROBOTS_CACHE.set(origin, { text: robotsTxt, expiresAt: new Date(dbCached.lastCheckedAt).getTime() + ROBOTS_TTL_MS });
+        loadedFromDb = true;
       }
-      robotsTxt = '';
     }
-    ROBOTS_CACHE.set(origin, { text: robotsTxt, expiresAt: Date.now() + ROBOTS_TTL_MS });
+
+    if (!loadedFromDb) {
+      try {
+        const res = await runWithHostThrottle(
+          parsed.hostname,
+          rateLimitMs,
+          () =>
+            fetchImpl(`${origin}/robots.txt`, {
+              allowedHosts,
+              timeoutMs: 5000,
+              maxBytes: 256 * 1024,
+              maxRedirects: 3,
+              headers: { 'User-Agent': userAgent },
+            }),
+          sleepImpl
+        );
+        robotsTxt = res.ok ? res.text || '' : '';
+      } catch (err) {
+        if (err instanceof ApiError && (err.code?.startsWith('SSRF_') || err.code === 'FORBIDDEN_SOURCE_DOMAIN')) {
+          throw err;
+        }
+        robotsTxt = '';
+      }
+      ROBOTS_CACHE.set(origin, { text: robotsTxt, expiresAt: Date.now() + ROBOTS_TTL_MS });
+      if (mongoose.connection?.readyState === 1) {
+        await HttpCache.updateOne(
+          { urlHash: hashUrl(robotsKeyUrl) },
+          {
+            $set: {
+              urlHash: hashUrl(robotsKeyUrl),
+              url: robotsKeyUrl,
+              etag: robotsTxt.slice(0, 16000),
+              lastCheckedAt: new Date(),
+            },
+          },
+          { upsert: true }
+        ).catch(() => {});
+      }
+    }
   }
 
   const { crawlDelayMs } = parseRobotsTxt(robotsTxt);
@@ -250,6 +278,31 @@ export async function politeFetch(
   } = {}
 ) {
   const parsed = new URL(urlString);
+  if (isForbiddenJobHost(urlString)) {
+    throw ApiError.forbidden(
+      `Automated requests to "${parsed.hostname}" are blocked by JobPilot compliance policy.`,
+      'FORBIDDEN_SOURCE_DOMAIN'
+    );
+  }
+  if (SourceRegistry.db?.readyState === 1) {
+    const cleanHost = parsed.hostname.toLowerCase().replace(/^www\./, '');
+    const reg = await SourceRegistry.findOne({ host: cleanHost }).lean().catch(() => null);
+    if (reg) {
+      if (reg.manualLinksOnly || reg.status === 'manual_links_only') {
+        throw ApiError.forbidden(
+          reg.manualLinksReason || `Source "${cleanHost}" is restricted to manual search links.`,
+          'FORBIDDEN_SOURCE_DOMAIN'
+        );
+      }
+      if (reg.robotsAllowed === false) {
+        throw ApiError.forbidden(
+          `Blocked by source_registry robots policy for "${cleanHost}".`,
+          'ROBOTS_DISALLOWED'
+        );
+      }
+    }
+  }
+
   let effectiveRateLimit = rateLimitMs;
 
   if (!skipRobots) {
@@ -327,6 +380,12 @@ export async function politeFetch(
         );
         err.httpStatus = res.status;
         throw err;
+      }
+
+      if (res.status === 429 && attempt >= 1) {
+        const rateErr = new Error(`Transient HTTP ${res.status}`);
+        rateErr.httpStatus = res.status;
+        throw rateErr;
       }
 
       const retryAfter = Number(res.headers?.get?.('retry-after') || 0);

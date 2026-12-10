@@ -31,6 +31,28 @@ import { evaluateHardFilters, getOrCreateEmbedding, cosineSimilarity, scoreJobAg
 import { normalizeRawJob, shingleSimilarity } from './normalizer.js';
 import { getOrGenerateRoleProfile } from './roleProfileService.js';
 import { parseAtsBoardFromUrl } from './companyDiscovery.js';
+import { extractHostFromInput, recordComplianceHttpOutcome } from './complianceGate.js';
+import { classifyJobLocationTier, extractEligibilityWithAiFallback } from './locationEligibility.js';
+
+async function withSourceTimeout(promise, ms, label = 'Source request') {
+  if (!ms || ms <= 0) return promise;
+  let timer;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise((_, reject) => {
+        timer = setTimeout(() => {
+          const err = new Error(`${label} timed out after ${ms}ms`);
+          err.name = 'AbortError';
+          err.code = 'TIMEOUT';
+          reject(err);
+        }, ms);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 const SOURCE_PRIORITY = {
   career_page: 100,
@@ -380,18 +402,24 @@ export async function runSingleSourceDiscovery({
   rateLimitMs = DEFAULT_HOST_RATE_LIMIT_MS,
   sleepImpl,
   now = new Date(),
+  persistExcluded = false,
+  sourceTimeoutMs = 30000,
 }) {
   const startedAt = Date.now();
   try {
-    const adapterRes = await runAdapterDiscover(source, {
-      fetchImpl,
-      rateLimitMs,
-      sleepImpl,
-      userId,
-      userDek,
-      privacyMode: true,
-      profile,
-    });
+    const adapterRes = await withSourceTimeout(
+      runAdapterDiscover(source, {
+        fetchImpl,
+        rateLimitMs,
+        sleepImpl,
+        userId,
+        userDek,
+        privacyMode: true,
+        profile,
+      }),
+      sourceTimeoutMs,
+      source.name || source.platform || 'Discovery source'
+    );
 
     if (adapterRes.notModified) {
       source.lastRunAt = now;
@@ -458,9 +486,25 @@ export async function runSingleSourceDiscovery({
 
       const hardCheck = evaluateHardFilters({ job: normJob, roleProfile, now });
       if (!hardCheck.passed) {
-        droppedCount += 1;
-        continue;
+        if (!persistExcluded || hardCheck.stage !== 'wrong_country') {
+          droppedCount += 1;
+          continue;
+        }
       }
+
+      let eligibility = null;
+      if (fetchImpl === safeFetch && userId) {
+        eligibility = await extractEligibilityWithAiFallback({
+          job: normJob,
+          userId,
+          userDek,
+        }).catch(() => null);
+      }
+      const locClassification = classifyJobLocationTier({
+        job: normJob,
+        eligibility,
+        roleProfile,
+      });
 
       matchedCount += 1;
       let semSim = null;
@@ -504,6 +548,7 @@ export async function runSingleSourceDiscovery({
         normJob,
         scored,
         verdictRes,
+        locClassification,
       });
     }
 
@@ -519,7 +564,11 @@ export async function runSingleSourceDiscovery({
 
     if (matchedEntries.length > 0) {
       const batchResult = await saveJobsBatch(
-        matchedEntries.map((e) => ({ ...e.raw, source: sourceKey })),
+        matchedEntries.map((e) => ({
+          ...e.raw,
+          eligibility: e.locClassification?.eligibility || e.raw?.eligibility,
+          source: sourceKey,
+        })),
         {
           sourceName: sourceKey,
           sourceId: source._id,
@@ -555,6 +604,15 @@ export async function runSingleSourceDiscovery({
             scoreBreakdown: entry.scored.scoreBreakdown,
             whyMatched: entry.scored.whyMatched,
             whatsMissing: entry.scored.whatsMissing,
+            locationTier: entry.locClassification?.locationTier ?? 2,
+            preferredCityRank: entry.locClassification?.preferredCityRank ?? 500,
+            eligibilityStatus: entry.locClassification?.eligibilityStatus || 'eligible',
+            eligibilityReason: entry.locClassification?.eligibilityReason || '',
+            timezoneRequirement: entry.locClassification?.timezoneRequirement || '',
+            scamFlagged: Boolean(pub.scam?.isFlagged),
+            fresherFriendly: Boolean(pub.indiaMeta?.fresherFriendly),
+            isGovernment: Boolean(pub.govtDetails?.isGovernment),
+            hasSalary: Boolean(pub.salary?.min != null || pub.salary?.max != null),
             source: source.platform,
             now,
           });
@@ -571,19 +629,40 @@ export async function runSingleSourceDiscovery({
       });
     }
 
-    source.lastRunAt = now;
-    source.lastRunStatus = 'success';
-    source.consecutiveFailures = 0;
-    source.lastErrorReason = '';
-    source.lastFetchedCount = rawJobs.length;
-    source.lastStoredCount = storedNew;
-    source.lastUpdatedCount = updatedCount;
-    source.lastClosedCount = closedCount;
-    source.lastDurationMs = Date.now() - startedAt;
-    source.lastRunMessage = adapterRes.skippedReason
-      ? adapterRes.skippedReason
-      : `Found ${rawJobs.length}, matched ${matchedCount}, +${storedNew} new, ${updatedCount} updated, ${closedCount} closed`;
-    await source.save();
+    const hostForRegistry = extractHostFromInput(source.companyIdentifier || '');
+    if (adapterRes.manualLinksOnly) {
+      source.lastRunAt = now;
+      source.enabled = false;
+      source.lastRunStatus = 'disabled';
+      source.autoDisabledAt = now;
+      source.disabledReason = adapterRes.skippedReason || 'JS-only SPA; marked manual links only';
+      source.lastRunMessage = source.disabledReason;
+      source.lastDurationMs = Date.now() - startedAt;
+      await source.save();
+    } else {
+      source.lastRunAt = now;
+      source.lastRunStatus = 'success';
+      source.consecutiveFailures = 0;
+      source.lastErrorReason = '';
+      source.lastFetchedCount = rawJobs.length;
+      source.lastStoredCount = storedNew;
+      source.lastUpdatedCount = updatedCount;
+      source.lastClosedCount = closedCount;
+      source.lastDurationMs = Date.now() - startedAt;
+      source.lastRunMessage = adapterRes.skippedReason
+        ? adapterRes.skippedReason
+        : `Found ${rawJobs.length}, matched ${matchedCount}, +${storedNew} new, ${updatedCount} updated, ${closedCount} closed`;
+      await source.save();
+      if (hostForRegistry) {
+        await recordComplianceHttpOutcome({
+          host: hostForRegistry,
+          platform: source.platform,
+          companyIdentifier: source.companyIdentifier,
+          statusCode: adapterRes.rawStatus || 200,
+          ok: true,
+        }).catch(() => {});
+      }
+    }
 
     await DiscoveryEvent.create({
       userId,
@@ -616,13 +695,19 @@ export async function runSingleSourceDiscovery({
   } catch (err) {
     const classified = classifyDiscoveryError(err);
     const nextFailures = (source.consecutiveFailures || 0) + 1;
+    const isAuthRate =
+      classified.code === 'http_403' ||
+      classified.code === 'http_429' ||
+      classified.code === 'robots_disallowed';
+    const disableThreshold = isAuthRate ? 2 : 5;
+
     source.lastRunAt = now;
     source.consecutiveFailures = nextFailures;
     source.lastErrorReason = classified.code;
     source.lastRunMessage = classified.message;
     source.lastDurationMs = Date.now() - startedAt;
 
-    if (nextFailures >= 5) {
+    if (nextFailures >= disableThreshold) {
       source.enabled = false;
       source.lastRunStatus = 'disabled';
       source.autoDisabledAt = now;
@@ -632,19 +717,32 @@ export async function runSingleSourceDiscovery({
     }
     await source.save();
 
+    const errHost = extractHostFromInput(source.companyIdentifier || '');
+    if (errHost) {
+      await recordComplianceHttpOutcome({
+        host: errHost,
+        platform: source.platform,
+        companyIdentifier: source.companyIdentifier,
+        statusCode: err?.httpStatus || 0,
+        ok: false,
+        errorCode: classified.code,
+        errorMessage: classified.message,
+      }).catch(() => {});
+    }
+
     await DiscoveryEvent.create({
       userId,
       sourceId: source._id,
       platform: source.platform,
       sourceName: source.name,
-      eventType: nextFailures >= 5 ? 'source_disabled' : 'source_run',
+      eventType: nextFailures >= disableThreshold ? 'source_disabled' : 'source_run',
       status: 'error',
       reasonCode: classified.code,
       message: classified.message,
       durationMs: source.lastDurationMs,
     }).catch(() => {});
 
-    if (nextFailures >= 5) {
+    if (nextFailures >= disableThreshold) {
       try {
         const user = await User.findById(userId).lean();
         if (user) {
@@ -668,7 +766,7 @@ export async function runSingleSourceDiscovery({
       status: 'error',
       errorCode: classified.code,
       error: classified.message,
-      autoDisabled: nextFailures >= 5,
+      autoDisabled: nextFailures >= disableThreshold,
     };
   }
 }
@@ -747,7 +845,7 @@ export async function runScheduledDiscoveryBatch({
       const sliceIds = eligible.slice(cursor, cursor + batchSize);
       const batchDocs = await Source.find({ _id: { $in: sliceIds.map((x) => x._id) } });
 
-      await Promise.all(
+      await Promise.allSettled(
         batchDocs.map(async (sourceDoc) => {
           const uid = String(sourceDoc.userId);
           if (!userContextCache.has(uid)) {
@@ -785,6 +883,7 @@ export async function runScheduledDiscoveryBatch({
             fetchImpl,
             rateLimitMs,
             sleepImpl,
+            persistExcluded: true,
             now: new Date(),
           });
           summary.push({ userId: uid, ...res });
